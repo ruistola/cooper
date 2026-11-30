@@ -57,22 +57,3 @@ that depends on a pointer being live checks for nil explicitly. Building with `-
 offers the traditional treatment instead: every dereference of a pointer stops the program
 with a panic naming the source location. It is a choice about how an application treats nil,
 independent of debug or release builds. Nil models only referential absence. Optional values and failures use sum types (`Maybe T`, `Result T E`).
-
-## Unmanaged memory (future direction)
-
-Manually managed memory will be reached through a distinct pointer type, `NoGC T`, a
-non-collected `T^`. The design rules:
-
-* Assigning between `T^` and `NoGC T` in either direction is a type error.
-* A data type is declared once. Its region is inferred from where a value is allocated, and
-  it propagates inward: reading a pointer field through a `NoGC Node` yields a `NoGC Node`.
-* An unmanaged region may not hold a managed pointer, so the collector never traces
-  unmanaged memory. Freeing unmanaged memory is the programmer's responsibility.
-* Functions are region-polymorphic: logic written against `T^` runs on a `NoGC T` unchanged.
-  Only durable references across regions need care. They use integer handles into a side
-  table, or an explicit copy between regions.
-
-Because the collector knows every pointer's type from layout, it skips unmanaged pointers
-without tag bits. Build modes may build on this: a `--no-gc` check that a program makes no
-managed allocation, a `--trace-leaks` report of unreachable `NoGC` memory, and per-build
-choices such as faulting on nil dereference or checking array bounds.

@@ -16,7 +16,7 @@ reference before writing Cooper source:
 * [Control Flow](docs/control-flow.md) — ranged `for`, the while/until/do/repeat loop matrix, `break`/`continue`
 * [Polymorphism](docs/polymorphism.md) — capabilities passed as function values, methods across sum-type variants
 * [Methods and Functions](docs/methods-and-functions.md) — declarations, receivers, method binding, function values, shadowing
-* [Memory and the Object Model](docs/memory-and-object-model.md) — inline values, storage, pointers, inert nil, unmanaged memory
+* [Memory and the Object Model](docs/memory-and-object-model.md) — inline values, storage, pointers, inert nil
 * [Generics](docs/generics.md) — juxtaposition type application, binders, generic methods, inference
 * [Sum Types](docs/sum-types.md) — `union`, variant construction, `match` and patterns
 * [Type System](docs/type-system.md) — nominal/structural types, HM(X) inference, operators, equality and hashing

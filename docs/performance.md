@@ -80,6 +80,33 @@ the receiver), and `thread` (which copies the call's function and arguments).
 The report covers the code `main` reaches, in the program's own files. Calls into the standard library show only
 as reasons, so the allocations inside a library function that allocates do not appear.
 
+## Allocation directives
+
+Two directives turn what the allocation report shows into assertions the compiler checks. `cooper build`,
+`cooper test`, and `cooper check` reject a program that breaks one, giving the report's reason. This program
+
+```
+func grow(xs: i32[]) { xs.push(0) }
+
+#noalloc
+func refill(xs: i32[]) { grow(xs) }
+```
+
+is rejected at the directive (3:1) with "`refill` allocates: it calls `grow` (4:26), where `push` allocates when
+the array grows (1:24)".
+
+* `#local`, before the declaration of a local variable (`x := …` or `let x …`), asserts that the variable stays in
+  its frame, and so does the allocation its initializer makes itself: a function literal's environment or an array
+  literal's storage. It says nothing of what the variable points to later, such as the storage a `push` grows.
+* `#noalloc`, before a module-level function or method, asserts that neither it nor anything it calls allocates on
+  the heap. Every site the report lists counts, in the function and in everything it calls, the standard library
+  included. A call of a function value counts too, since the compiler does not know what it calls; so does calling
+  a local function literal through its variable. A generic function is checked in every instance the program
+  uses. A `#noalloc` function can still be stopped by a collection another thread starts.
+
+Neither directive changes where anything is allocated: deleting one only removes the check. Both are checked in the
+program that `main` starts and in the test program, so a function that neither reaches is not checked.
+
 ## Benchmarks
 
 `benchmarks/run.sh [name ...]` builds and times each benchmark in Cooper (as built by default, and with

@@ -120,8 +120,8 @@ kind := match n with {               # integer, bool, tuple, struct, or sum-type
 ## Lexical structure
 
 * Comments run from `#` to the end of the line, and need a space after the `#`: `#name` is a
-  directive ([Syntax Fundamentals](./syntax-fundamentals.md#directives)), of which there is one,
-  `#private`. Source is UTF-8; only comments, strings, and
+  directive ([Syntax Fundamentals](./syntax-fundamentals.md#directives)): `#private`, `#local`, or
+  `#noalloc`. Source is UTF-8; only comments, strings, and
   rune literals (`'x'`, `'\n'`, `'\u{1F600}'`) may hold non-ASCII text.
 * Identifiers are `[A-Za-z_][A-Za-z0-9_]*`. Types are PascalCase, constants are
   SCREAMING_SNAKE_CASE, and everything else is camelCase. Casing matters to the compiler only in patterns (below).
@@ -148,6 +148,7 @@ optional trailing comma.
 
 ```
 file       ::= "#private"? useBlock* decl*                # #private: visible only within the module
+directive  ::= "#local" | "#noalloc"                  # prefixes a local variable's declaration | a module-level func
 useBlock   ::= "use" "{" useItem* "}"                 # items: comma-separated
 useItem    ::= path ("as" ident)?                     # a module
 path       ::= ident ("." ident)*

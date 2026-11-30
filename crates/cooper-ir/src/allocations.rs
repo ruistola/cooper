@@ -6,15 +6,19 @@
 //! callees it passes through. The other sites are operations the backend always implements
 //! with a heap allocation: growing an array, building a string, binding a method to a copy
 //! of its receiver.
+//!
+//! The same sites check the `#local` and `#noalloc` directives: a `#local` variable must not be
+//! on the heap, and a `#noalloc` function must have no site and call no function that has one,
+//! nor a function value.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use cooper_frontend::ast::{AssignOp, BinaryOp};
+use cooper_frontend::ast::{AssignOp, BinaryOp, Contracts};
 use cooper_frontend::diag::{line_col, Span};
 use cooper_frontend::resolve::Callable;
 use cooper_frontend::types::Type;
-use cooper_frontend::Project;
+use cooper_frontend::{CheckedProject, Diagnostic, Project};
 
 use crate::escape::{key, Reason, Store, Sym, Why};
 use crate::{visit_exprs_mut, Function, Intrinsic, IrExprKind, Program};
@@ -37,31 +41,68 @@ impl fmt::Display for Allocation {
 /// The heap allocation sites of `program`, by position. `project` is the one the program was
 /// built from, with the standard library modules it uses.
 pub fn allocations(program: &Program, project: &Project) -> Vec<Allocation> {
-    let mut threads = HashSet::new();
-    for function in &program.functions {
-        let mut body = function.body.clone();
-        visit_exprs_mut(&mut body, &mut |expr| {
-            if let IrExprKind::Intrinsic { op: Intrinsic::Spawn, args } = &expr.kind {
-                threads.insert((function.file.clone(), args[0].span));
-            }
-        });
-    }
-    let report = Report {
-        functions: program.functions.iter().map(|f| (key(&f.item, &f.type_args), f)).collect(),
-        sources: project.modules.iter().flat_map(|m| &m.files).map(|f| (f.name.as_str(), f.source.as_str())).collect(),
-        value_receivers: program
-            .functions
-            .iter()
-            .filter(|f| f.receiver.as_ref().is_some_and(|r| !matches!(r.ty, Type::Pointer(_))))
-            .map(|f| key(&f.item, &f.type_args))
-            .collect(),
-        threads,
-    };
+    let report = Report::new(program, project);
     let mut found = BTreeSet::new();
     for function in &program.functions {
-        report.function(function, &mut found);
+        for (span, message) in report.sites(function) {
+            let (line, column) = line_col(report.sources.get(function.file.as_str()).copied().unwrap_or(""), span.start);
+            found.insert(Allocation { file: function.file.clone(), line, column, message });
+        }
     }
     found.into_iter().collect()
+}
+
+/// The `#local` and `#noalloc` assertions of `checked` that `program`, lowered from it, breaks, as
+/// diagnostics at their directives. `project` is the one `checked` was checked from. A function
+/// `program` does not compile is not checked.
+pub fn contracts(program: &Program, checked: &CheckedProject, project: &Project) -> Vec<Diagnostic> {
+    let contracts: HashMap<&str, &Contracts> = checked
+        .files
+        .iter()
+        .filter(|f| !f.contracts.local.is_empty() || !f.contracts.noalloc.is_empty())
+        .map(|f| (f.name.as_str(), &f.contracts))
+        .collect();
+    if contracts.is_empty() {
+        return Vec::new();
+    }
+    let report = Report::new(program, project);
+    let causes = report.causes(program);
+    // One diagnostic per directive, though a generic function is compiled once per instance.
+    let mut broken: BTreeMap<(&str, Span), String> = BTreeMap::new();
+    for function in &program.functions {
+        let file = function.file.as_str();
+        let Some(contracts) = contracts.get(file) else { continue };
+        let escapes = &function.escapes;
+        for contract in &contracts.local {
+            for (name, _) in escapes.declarations.iter().filter(|(_, span)| **span == contract.binding) {
+                let clause = report.clause(function, &Sym::Local(name.clone()), file, 0);
+                broken.entry((file, contract.directive)).or_insert(format!("{} is on the heap: {clause}", local(name)));
+            }
+            let Some(init) = contract.init else { continue };
+            for (sym, what) in [(Sym::Env(init), "the function literal's environment"), (Sym::Backing(init), "the array literal")] {
+                if escapes.reasons.contains_key(&sym) {
+                    let clause = report.clause(function, &sym, file, 0);
+                    broken.entry((file, contract.directive)).or_insert(format!("{what} is on the heap: {clause}"));
+                }
+            }
+        }
+        for contract in contracts.noalloc.iter().filter(|c| c.function == function.span) {
+            let key = key(&function.item, &function.type_args);
+            if causes.contains_key(&key) {
+                let message = format!("{} allocates: {}", callable(&function.item), report.cause(&causes, &key, file, 0));
+                broken.entry((file, contract.directive)).or_insert(message);
+            }
+        }
+    }
+    broken.into_iter().map(|((file, span), message)| Diagnostic::error(span, message).in_file(file)).collect()
+}
+
+/// Why a function allocates: the first of its own sites, or a call of a function that
+/// allocates or of a function value, which may.
+enum Cause {
+    Site(Span, String),
+    Calls { callee: String, at: Span },
+    Unknown(Span),
 }
 
 struct Report<'a> {
@@ -76,8 +117,104 @@ struct Report<'a> {
 /// Past this many steps, the chain of reasons is cut short.
 const DEPTH: usize = 8;
 
-impl Report<'_> {
-    fn function(&self, function: &Function, found: &mut BTreeSet<Allocation>) {
+impl<'a> Report<'a> {
+    fn new(program: &'a Program, project: &'a Project) -> Self {
+        let mut threads = HashSet::new();
+        for function in &program.functions {
+            let mut body = function.body.clone();
+            visit_exprs_mut(&mut body, &mut |expr| {
+                if let IrExprKind::Intrinsic { op: Intrinsic::Spawn, args } = &expr.kind {
+                    threads.insert((function.file.clone(), args[0].span));
+                }
+            });
+        }
+        Report {
+            functions: program.functions.iter().map(|f| (key(&f.item, &f.type_args), f)).collect(),
+            sources: project.modules.iter().flat_map(|m| &m.files).map(|f| (f.name.as_str(), f.source.as_str())).collect(),
+            value_receivers: program
+                .functions
+                .iter()
+                .filter(|f| f.receiver.as_ref().is_some_and(|r| !matches!(r.ty, Type::Pointer(_))))
+                .map(|f| key(&f.item, &f.type_args))
+                .collect(),
+            threads,
+        }
+    }
+
+    /// Why each function of `program` that allocates does, by [`key`]. Each cause refers only to
+    /// causes found before it, so following them ends.
+    fn causes(&self, program: &Program) -> HashMap<String, Cause> {
+        let mut causes = HashMap::new();
+        let mut calls = Vec::new();
+        for function in &program.functions {
+            let key = key(&function.item, &function.type_args);
+            match self.sites(function).into_iter().min_by_key(|(span, _)| span.start) {
+                Some((span, message)) => {
+                    causes.insert(key, Cause::Site(span, message));
+                }
+                None => calls.push((key, self.calls(function))),
+            }
+        }
+        loop {
+            let mut found = Vec::new();
+            for (caller, calls) in calls.iter().filter(|(caller, _)| !causes.contains_key(caller)) {
+                let cause = calls.iter().find_map(|(at, callee)| match callee {
+                    None => Some(Cause::Unknown(*at)),
+                    Some(callee) if causes.contains_key(callee) => Some(Cause::Calls { callee: callee.clone(), at: *at }),
+                    Some(_) => None,
+                });
+                found.extend(cause.map(|cause| (caller.clone(), cause)));
+            }
+            if found.is_empty() {
+                return causes;
+            }
+            causes.extend(found);
+        }
+    }
+
+    /// The calls `function` makes, in source order, by the [`key`] of the callee, or `None` for a
+    /// call of a function value. C functions are left out, as they do not allocate on the heap.
+    fn calls(&self, function: &Function) -> Vec<(Span, Option<String>)> {
+        let mut calls = Vec::new();
+        let mut body = function.body.clone();
+        visit_exprs_mut(&mut body, &mut |expr| {
+            let IrExprKind::Call { callee, .. } = &expr.kind else { return };
+            let callee_key = match &callee.kind {
+                IrExprKind::FuncRef { item: Callable::Extern { .. }, .. } => return,
+                IrExprKind::FuncRef { item, type_args }
+                | IrExprKind::Method { item, type_args, .. }
+                | IrExprKind::Instantiate { item, type_args, .. } => Some(key(item, type_args)),
+                _ => None,
+            };
+            calls.push((callee.span, callee_key.filter(|k| self.functions.contains_key(k))));
+        });
+        calls.sort_by_key(|(span, _)| span.start);
+        calls
+    }
+
+    /// Why the function `key` allocates, as a clause, with positions relative to `file`. Past the
+    /// first step, the clause continues one about the call that leads there.
+    fn cause(&self, causes: &HashMap<String, Cause>, key: &str, file: &str, depth: usize) -> String {
+        let function = self.functions[key];
+        let locate = |span: Span| self.locate(&function.file, span, file);
+        if depth == DEPTH {
+            return "(the chain of reasons continues)".to_string();
+        }
+        let (calls, site) = if depth == 0 { ("it calls", "") } else { ("which calls", "where ") };
+        match &causes[key] {
+            Cause::Site(span, message) => format!("{site}{message} ({})", locate(*span)),
+            Cause::Calls { callee, at } => format!(
+                "{calls} {} ({}), {}",
+                callable(&self.functions[callee].item),
+                locate(*at),
+                self.cause(causes, callee, file, depth + 1)
+            ),
+            Cause::Unknown(at) => format!("{calls} a function value ({}), which may allocate", locate(*at)),
+        }
+    }
+
+    /// Where `function` allocates, and what allocates there and why.
+    fn sites(&self, function: &Function) -> Vec<(Span, String)> {
         let escapes = &function.escapes;
         let file = &function.file;
         let mut sites: Vec<(Span, String)> = Vec::new();
@@ -158,10 +295,7 @@ impl Report<'_> {
                 sites.push((span, format!("binding {method} to a value copies the receiver to the heap")));
             }
         }
-        for (span, message) in sites {
-            let (line, column) = line_col(self.sources.get(file.as_str()).copied().unwrap_or(""), span.start);
-            found.insert(Allocation { file: file.clone(), line, column, message });
-        }
+        sites
     }
 
     /// Why `sym` of `function` escapes, as a clause naming it: the reason found, and the

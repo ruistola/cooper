@@ -114,13 +114,16 @@ fn test(loaded: &Loaded, options: Options, filter: Option<&str>) -> ExitCode {
 }
 
 fn check(project: &Project) -> ExitCode {
-    let diagnostics = cooper_frontend::analyze_project(project);
-    if diagnostics.is_empty() {
-        println!("no errors.");
-        return ExitCode::SUCCESS;
+    match cooper_cli::check(project) {
+        Ok(()) => {
+            println!("no errors.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            report_build_error(project, error);
+            ExitCode::FAILURE
+        }
     }
-    report(project, &diagnostics);
-    ExitCode::FAILURE
 }
 
 /// Print the heap allocation sites of the program in its own files.

@@ -872,3 +872,63 @@ func main() {
         ["5:9: `n` is on the heap: `&n` can be reached from `head`, which is declared outside the loop that makes it"]
     );
 }
+
+/// The broken `#local` and `#noalloc` directives of a one-file program, as
+/// `line:column: message` at each directive.
+fn broken(source: &str) -> Vec<String> {
+    let project = stdlib::with_source_modules(&cooper_frontend::Project::snippet(source));
+    let checked = cooper_frontend::check_project(&project).expect("program checks");
+    let program = lower_program(&checked).expect("program lowers");
+    contracts(&program, &checked, &project)
+        .into_iter()
+        .map(|d| {
+            let (line, column) = cooper_frontend::diag::line_col(source, d.span.start);
+            format!("{line}:{column}: {}", d.message)
+        })
+        .collect()
+}
+
+#[test]
+fn local_and_noalloc_directives_hold_or_give_the_first_reason_they_do_not() {
+    let source = "\
+use { std.io }
+let kept: i32^
+let held: func(i32): i32
+func keep(p: i32^) { kept = p }
+func sum(xs: i32[]): i32 {
+    total := 0
+    for x in xs do total += x
+    return total
+}
+#noalloc
+func total(xs: i32[]): i32 { return sum(xs) }
+func grow(xs: i32[]) { xs.push(0) }
+#noalloc
+func refill(xs: i32[]) { grow(xs) }
+#noalloc
+func apply(f: func(i32): i32): i32 { return f(1) }
+func main() {
+    #local a := 1
+    #local b := 2
+    keep(&b)
+    n := 3
+    #local f := func(x: i32): i32 { return x + a }
+    #local g := func(x: i32): i32 { return x + n }
+    held = g
+    #local xs := [1, 2]
+    #local ys := [3, 4]
+    keep(&ys[0])
+    refill(xs)
+    io.println(\"{total(xs)} {apply(f)}\")
+}";
+    assert_eq!(
+        broken(source),
+        [
+            "13:1: `refill` allocates: it calls `grow` (14:26), where `push` allocates when the array grows (12:24)",
+            "15:1: `apply` allocates: it calls a function value (16:45), which may allocate",
+            "19:5: `b` is on the heap: `&b` is passed to `keep` at 20:5, where `p` is stored in a module-level variable at 4:22",
+            "23:5: the function literal's environment is on the heap: it is stored in a module-level variable at 24:5",
+            "26:5: the array literal is on the heap: it is passed to `keep` at 27:5, where `p` is stored in a module-level variable at 4:22",
+        ]
+    );
+}

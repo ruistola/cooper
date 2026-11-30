@@ -311,3 +311,21 @@ fn a_line_starting_with_a_sign_begins_a_new_statement() {
     let StmtKind::FuncDecl(f) = &m[0].kind else { panic!("expected a function") };
     assert_eq!(f.body.len(), 4, "a := 1; -2; b := 1 - 2; c := (1 - 2)");
 }
+
+#[test]
+fn local_and_noalloc_directives_prefix_what_they_assert_of() {
+    let src = "# Does nothing.\n#noalloc\nfunc f() {\n  #local xs := [1]\n  #local\n  let y: i32 = 0\n}";
+    let (tokens, docs) = lexer::tokenize_with_docs(src).expect("lexing succeeds");
+    let result = parser::parse_with_docs(tokens, docs);
+    assert!(result.errors.is_empty());
+    // The doc comment above the directive documents the function.
+    assert_eq!(result.docs.get(&result.decls[0].span.start).map(String::as_str), Some("Does nothing."));
+    assert_eq!(result.contracts.noalloc.len(), 1);
+    let inits: Vec<bool> = result.contracts.local.iter().map(|c| c.init.is_some()).collect();
+    assert_eq!(inits, [true, false]);
+    err("#noalloc\nstruct T { n: i32 }", "`#noalloc` goes before a module-level function");
+    err("func f() {\n  #noalloc\n  func g() {}\n}", "`#noalloc` goes before a module-level function");
+    err("#local\nlet x: i32 = 0", "`#local` goes before the declaration of a local variable");
+    err("func f() {\n  #local\n  return\n}", "`#local` goes before the declaration of a local variable");
+    err("func f() {\n  #private\n  x := 1\n}", "`#private` applies to the whole file");
+}

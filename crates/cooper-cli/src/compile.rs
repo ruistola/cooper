@@ -86,8 +86,39 @@ pub fn build(project: &Project, native: &Native, build_dir: &Path, options: Opti
     // The standard library modules the program uses compile with it.
     let project = &cooper_frontend::stdlib::with_source_modules(project);
     let checked = cooper_frontend::check_project(project).map_err(BuildError::Diagnostics)?;
-    let program = cooper_ir::lower_program(&checked).map_err(BuildError::Lower)?;
+    let program = lower(&checked, &cooper_ir::Entry::Main, project)?;
     link(project, &program, native, build_dir, options, &project.manifest.name)
+}
+
+/// Check `project` as building it would, short of generating code: the frontend's checks, and
+/// when its files use `#local` or `#noalloc`, those directives, of the program `main` starts
+/// and of the test program.
+pub fn check(project: &Project) -> Result<(), BuildError> {
+    let project = &cooper_frontend::stdlib::with_source_modules(project);
+    let checked = cooper_frontend::check_project(project).map_err(BuildError::Diagnostics)?;
+    if checked.files.iter().all(|f| f.contracts.local.is_empty() && f.contracts.noalloc.is_empty()) {
+        return Ok(());
+    }
+    if project.manifest.kind != ProjectKind::Library {
+        lower(&checked, &cooper_ir::Entry::Main, project)?;
+    }
+    let tests = discover_tests(&checked)?;
+    if !tests.is_empty() {
+        lower(&checked, &cooper_ir::Entry::Tests(tests), project)?;
+    }
+    Ok(())
+}
+
+/// Lower `checked`, built from `project`, starting at `entry`, rejecting a program that breaks
+/// a `#local` or `#noalloc` directive.
+fn lower(
+    checked: &cooper_frontend::CheckedProject,
+    entry: &cooper_ir::Entry,
+    project: &Project,
+) -> Result<cooper_ir::Program, BuildError> {
+    let program = cooper_ir::lower_program_for(checked, entry).map_err(BuildError::Lower)?;
+    let broken = cooper_ir::contracts(&program, checked, project);
+    if broken.is_empty() { Ok(program) } else { Err(BuildError::Diagnostics(broken)) }
 }
 
 /// The heap allocation sites of the program `project` builds, in its own files (not the
@@ -127,7 +158,7 @@ pub fn build_tests(project: &Project, native: &Native, build_dir: &Path, options
     if tests.is_empty() {
         return Ok(TestBuild { executable: PathBuf::new(), tests: names });
     }
-    let program = cooper_ir::lower_program_for(&checked, &cooper_ir::Entry::Tests(tests)).map_err(BuildError::Lower)?;
+    let program = lower(&checked, &cooper_ir::Entry::Tests(tests), project)?;
     let name = format!("{}-test", project.manifest.name);
     let executable = link(project, &program, native, build_dir, options, &name)?;
     Ok(TestBuild { executable, tests: names })

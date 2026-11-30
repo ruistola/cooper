@@ -51,6 +51,7 @@ pub struct CheckedFile {
     /// The documentation comment of each declaration, member, and variant that has one,
     /// by the byte offset where it starts.
     pub docs: crate::lexer::Docs,
+    pub contracts: crate::ast::Contracts,
 }
 
 /// A whole type-checked project: every file, its modules in dependency order, and
@@ -166,6 +167,7 @@ fn analyze_parsed(mut parsed: Vec<ParsedModule>) -> (Vec<Diagnostic>, CheckedPro
                     name: file.name,
                     decls: file.decls,
                     docs: file.docs,
+                    contracts: file.contracts,
                     globals,
                     typed,
                 })
@@ -193,6 +195,7 @@ struct ParsedFile {
     uses: Vec<UseSpec>,
     decls: Vec<Stmt>,
     docs: crate::lexer::Docs,
+    contracts: crate::ast::Contracts,
 }
 
 /// Parse every file of every module, returning the parsed modules and every lex and parse
@@ -229,6 +232,7 @@ fn parse_module_files(module: &Module) -> (Vec<ParsedFile>, Vec<Diagnostic>) {
                     uses: Vec::new(),
                     decls: Vec::new(),
                     docs: crate::lexer::Docs::new(),
+                    contracts: Default::default(),
                 });
                 continue;
             }
@@ -242,6 +246,7 @@ fn parse_module_files(module: &Module) -> (Vec<ParsedFile>, Vec<Diagnostic>) {
             uses: parsed.uses,
             decls: parsed.decls,
             docs: parsed.docs,
+            contracts: parsed.contracts,
         });
     }
     (files, errors)

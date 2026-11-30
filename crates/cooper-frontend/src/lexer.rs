@@ -14,7 +14,7 @@ pub enum TokenKind {
     #[regex(r"#([^a-zA-Z_\n\r][^\n\r]*)?")]
     Comment,
 
-    /// A compiler directive, `#` directly followed by a name: `#private`. Only the names
+    /// A compiler directive, `#` directly followed by a name: `#private`, `#local`. Only the names
     /// in [`DIRECTIVES`] lex.
     #[regex(r"#[a-zA-Z_][a-zA-Z0-9_]*")]
     Directive,
@@ -362,7 +362,7 @@ pub(crate) fn hole_end(rest: &[u8]) -> Option<usize> {
 }
 
 /// The names of the compiler directives.
-pub const DIRECTIVES: [&str; 1] = ["private"];
+pub const DIRECTIVES: [&str; 3] = ["private", "local", "noalloc"];
 
 /// A lexed token: its kind, the exact source slice it spans, and that span.
 #[derive(Debug, Clone)]
@@ -432,7 +432,12 @@ pub fn tokenize_with_docs(src: &str) -> Result<(Vec<Token>, Docs), Diagnostic> {
             }
             continue;
         }
-        if kind != TokenKind::Eol {
+        if kind == TokenKind::Directive && block.last().is_some_and(|(end, _)| breaks(src, *end, span.start) == 1) {
+            // The comment documents the declaration the directive stands before.
+            if let Some((end, _)) = block.last_mut() {
+                *end = span.end;
+            }
+        } else if kind != TokenKind::Eol {
             if let Some((end, _)) = block.last() {
                 if breaks(src, *end, span.start) == 1 {
                     let lines: Vec<&str> = block.iter().map(|(_, line)| line.as_str()).collect();

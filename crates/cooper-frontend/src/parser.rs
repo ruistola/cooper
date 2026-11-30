@@ -33,6 +33,7 @@ pub struct ParsedFile {
     /// The documentation comment of each declaration, member, and variant that has one, by
     /// the byte offset where the declaration (or its name) starts.
     pub docs: crate::lexer::Docs,
+    pub contracts: Contracts,
 }
 
 /// Parse a token stream into a source file.
@@ -61,6 +62,7 @@ pub fn parse_with_docs(tokens: Vec<Token>, mut docs: crate::lexer::Docs) -> Pars
         private,
         errors: parser.errors,
         docs,
+        contracts: parser.contracts,
     }
 }
 
@@ -87,6 +89,7 @@ struct Parser {
     /// statements within the header still terminate at newlines.
     header_depth: u32,
     errors: Vec<Diagnostic>,
+    contracts: Contracts,
 }
 
 /// An end-of-line becomes a semicolon only when the preceding token can end a
@@ -165,6 +168,7 @@ impl Parser {
             closers: Vec::new(),
             header_depth: 0,
             errors: Vec::new(),
+            contracts: Contracts::default(),
         }
     }
 
@@ -361,7 +365,7 @@ impl Parser {
                 self.advance();
                 continue;
             }
-            if self.peek().kind == Directive {
+            if self.peek().kind == Directive && self.peek().text == "#private" {
                 let directive = self.advance();
                 if seen_decl || !uses.is_empty() {
                     self.error(
@@ -369,8 +373,18 @@ impl Parser {
                         format!("`{}` applies to the whole file and goes before the `use` block", directive.text),
                     );
                 }
-                // The lexer admits only the directives in `DIRECTIVES`, and `#private` is the one.
                 private = true;
+                continue;
+            }
+            if self.peek().kind == Directive {
+                let directives = self.prefix_directives();
+                if let Ok(decl) = self.parse_top_level_decl() {
+                    self.apply_directives(directives, &decl, true);
+                    seen_decl = true;
+                    decls.push(decl);
+                } else {
+                    self.synchronize();
+                }
                 continue;
             }
             if self.peek().kind == Use {
@@ -405,6 +419,46 @@ impl Parser {
             }
         }
         (private, uses, decls)
+    }
+
+    /// The directives prefixing a declaration or statement.
+    pub(super) fn prefix_directives(&mut self) -> Vec<Token> {
+        let mut directives = Vec::new();
+        while self.peek().kind == Directive {
+            directives.push(self.advance());
+        }
+        directives
+    }
+
+    /// Record what `directives` assert of `stmt`, the declaration or statement they prefix, or
+    /// report that they do not apply to it. `top_level` says whether `stmt` is a module-level
+    /// declaration.
+    pub(super) fn apply_directives(&mut self, directives: Vec<Token>, stmt: &Stmt, top_level: bool) {
+        for directive in directives {
+            let span = directive.span;
+            match (directive.text.as_str(), &stmt.kind) {
+                ("#local", StmtKind::VarDecl { init, .. }) if !top_level => self.contracts.local.push(LocalContract {
+                    directive: span,
+                    binding: stmt.span,
+                    init: init.as_ref().and_then(allocation),
+                }),
+                ("#local", StmtKind::Expression(Expr { kind: ExprKind::Let { value, .. }, span: binding })) => {
+                    self.contracts.local.push(LocalContract { directive: span, binding: *binding, init: allocation(value) })
+                }
+                ("#local", _) => {
+                    self.error(span, "`#local` goes before the declaration of a local variable (`x := …` or `let x …`)");
+                }
+                ("#noalloc", StmtKind::FuncDecl(func)) if top_level => {
+                    self.contracts.noalloc.push(NoallocContract { directive: span, function: func.span })
+                }
+                ("#noalloc", _) => {
+                    self.error(span, "`#noalloc` goes before a module-level function or method");
+                }
+                _ => {
+                    self.error(span, format!("`{}` applies to the whole file and goes before the `use` block", directive.text));
+                }
+            }
+        }
     }
 
     /// Parse a single top-level declaration: a function or method, a struct, a sum
@@ -444,4 +498,14 @@ impl Parser {
         }
     }
 
+}
+
+/// The span of the allocation `init` makes directly, as a `#local` binding's initializer: a
+/// function literal's environment or an array literal's storage.
+fn allocation(init: &Expr) -> Option<Span> {
+    match &init.kind {
+        ExprKind::Func { .. } | ExprKind::Array(_) => Some(init.span),
+        ExprKind::Group(inner) => allocation(inner),
+        _ => None,
+    }
 }

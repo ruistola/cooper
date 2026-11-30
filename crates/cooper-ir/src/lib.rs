@@ -24,7 +24,7 @@ mod ir;
 mod mono;
 mod rename;
 
-pub use allocations::{allocations, Allocation};
+pub use allocations::{allocations, contracts, Allocation};
 pub use escape::Escapes;
 pub use ir::*;
 pub use mono::{monomorphize, monomorphize_from, MonoError};

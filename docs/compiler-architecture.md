@@ -39,7 +39,8 @@ The compiler is a Rust Cargo workspace.
   statement boundaries to report many errors per run. The token cursor, recovery, and
   semicolon inference live in `parser.rs`; `parser/` extends it by syntactic category:
   `exprs.rs`, `stmts.rs`, `patterns.rs` (with `match`), and `decls.rs` (declarations, `use`
-  blocks, and type expressions).
+  blocks, and type expressions). It also checks where each directive stands, and records what
+  `#local` and `#noalloc` assert (`ast::Contracts`, by span) for the IR to check.
 * **ast.rs** — Every node is a `{ kind, span }` pair with a closed `*Kind` enum, so every
   `match` is exhaustiveness-checked.
 * **types.rs** — The `Type` enum, nominal identities, equality, substitution, and the
@@ -163,7 +164,9 @@ passed, but may return one derived from an argument.
 The analysis keeps the first reason it finds for each escaping symbol (returned, stored where, passed to
 which callee, captured by which closure), and `allocations.rs` turns those reasons, with the operations that
 always allocate, into the allocation report of `cooper check --allocations`
-([Performance](./performance.md#allocation-report)).
+([Performance](./performance.md#allocation-report)). The same sites check the `#local` and `#noalloc`
+directives after lowering (`allocations::contracts`): a function allocates when it has a site of its own, or
+calls one that allocates or a function value, found by a fixpoint over the calls.
 
 **Garbage collection.** The backend gives every heap allocation a type descriptor (`gc.rs`) and the driver writes the
 runtime's `cooper.h` and `cooper_gc.c` beside the program; see [Garbage Collector](./garbage-collector.md).

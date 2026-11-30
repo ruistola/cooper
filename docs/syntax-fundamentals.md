@@ -13,9 +13,25 @@ it. Tools show it as the declaration's documentation. Any other comment is dropp
 A `#` directly followed by a name, with no space between, is a compiler directive rather than a
 comment. A comment therefore needs a space after its `#` (or any character that cannot begin a name,
 as in `#!` or `##`), and an unknown directive is an error rather than a comment. A directive never
-changes what a correct program does: it only adds a check. The one directive so far is `#private`,
-which stands before a file's `use` block and makes the file's declarations visible only within
-its module ([Modules and Projects](./modules-and-projects.md#visibility)).
+changes what a correct program does: it only adds a check.
+
+`#private` stands before a file's `use` block and makes the file's declarations visible only within
+its module ([Modules and Projects](./modules-and-projects.md#visibility)). Every other directive
+stands before the declaration or statement it applies to, on the lines above it or earlier on the
+same line, and after its doc comment if it has one:
+
+```
+# The next state, computed without allocating.
+#noalloc
+func step(s: State^) {
+    #local scratch := [0, 0, 0]
+    …
+}
+```
+
+`#local` asserts that a local variable, and what its initializer allocates, stays in the frame, and
+`#noalloc` that a module-level function or method allocates nothing on the heap
+([Performance](./performance.md#allocation-directives)).
 
 ## Source encoding
 

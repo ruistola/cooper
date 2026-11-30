@@ -4,6 +4,12 @@ use super::*;
 
 impl Parser {
     fn parse_stmt(&mut self) -> PResult<Stmt> {
+        if self.peek().kind == Directive {
+            let directives = self.prefix_directives();
+            let stmt = self.parse_stmt()?;
+            self.apply_directives(directives, &stmt, false);
+            return Ok(stmt);
+        }
         if self.peek().kind == OpenParen && self.is_method_decl_ahead() {
             let decl = self.parse_func_decl()?;
             let span = decl.span;

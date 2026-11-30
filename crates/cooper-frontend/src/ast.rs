@@ -445,6 +445,33 @@ pub struct FuncDecl {
     pub span: Span,
 }
 
+/// What a file's `#local` and `#noalloc` directives assert, for the compiler to check once it
+/// has decided where each allocation goes. Each keeps the directive's span, where a broken
+/// assertion is reported.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Contracts {
+    pub local: Vec<LocalContract>,
+    pub noalloc: Vec<NoallocContract>,
+}
+
+/// `#local` on a binding: the variable declared at `binding` stays in its frame, and so does
+/// the allocation its initializer makes directly (a function literal's environment, an array
+/// literal's storage) at `init`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalContract {
+    pub directive: Span,
+    pub binding: Span,
+    pub init: Option<Span>,
+}
+
+/// `#noalloc` on the function or method declared at `function`: neither it nor anything it
+/// calls allocates on the heap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoallocContract {
+    pub directive: Span,
+    pub function: Span,
+}
+
 /// A single `use` binding of a module: its dotted path as written, and the explicit
 /// `as` rename, if any; otherwise the local name is the path's final segment.
 #[derive(Debug, Clone, PartialEq)]

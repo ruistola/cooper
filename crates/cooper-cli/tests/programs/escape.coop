@@ -13,7 +13,8 @@
 # copied out of an array, kept by a closure that captured a variable holding it, or reachable
 # from a variable declared outside the loop that made it. `clobber` overwrites the stack where
 # a frame just returned from was, so an address left pointing into it reads something else.
-# Values that do not outlive the frame are the same either way, which these also check.
+# Values that do not outlive the frame are the same either way, which these also check, and
+# `#local` and `#noalloc` assert some of them.
 use {
     std.io,
 }
@@ -26,6 +27,7 @@ struct Box {
     p: Point^,
 }
 
+#noalloc
 (p: Point^) func bump() {
     p.x += 1
 }
@@ -94,13 +96,13 @@ func pointerToPointer(): i32 {
 }
 
 func localOnly(): i32 {
-    let a: Point
+    #local let a: Point
     a.bump()
     a.bump()
     b := &a
     b.bump()
     total := 0
-    add := func() { total += a.x }
+    #local add := func() { total += a.x }
     add()
     add()
     return total

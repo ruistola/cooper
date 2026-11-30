@@ -8,7 +8,7 @@
 //! of its receiver.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fmt::{self, Write};
+use std::fmt;
 
 use cooper_frontend::ast::{AssignOp, BinaryOp};
 use cooper_frontend::diag::{line_col, Span};
@@ -87,14 +87,8 @@ impl Report<'_> {
                 continue;
             }
             let sym = Sym::Local(name.clone());
-            let declarations = &escapes.declarations[name];
-            let mut message = format!("{} is on the heap: {}", local(name), self.clause(function, &sym, file, 0));
-            if declarations.len() > 1 {
-                let all: Vec<String> = declarations.iter().map(|span| self.locate(file, *span, file)).collect();
-                write!(message, " (the analysis does not tell apart the variables of this name declared at {})", all.join(", "))
-                    .expect("writing to a String cannot fail");
-            }
-            sites.extend(declarations.iter().map(|span| (*span, message.clone())));
+            let message = format!("{} is on the heap: {}", local(name), self.clause(function, &sym, file, 0));
+            sites.push((escapes.declarations[name], message));
         }
         // The IR has only a mutable visitor.
         let mut body = function.body.clone();
@@ -182,17 +176,19 @@ impl Report<'_> {
                 return self.clause(function, by, file, depth);
             }
         }
+        let captured = matches!(reason.why, Why::Captured { sym: Sym::Local(_), .. } | Why::Held(Sym::Env(_)));
         let subject = match sym {
             // The report's line names the variable already.
-            Sym::Local(_) if depth == 0 && matches!(reason.why, Why::Captured { .. } | Why::Held(Sym::Env(_))) => {
-                "it".to_string()
-            }
-            Sym::Local(name) if matches!(reason.why, Why::Captured { .. } | Why::Held(Sym::Env(_))) => local(name),
+            Sym::Local(_) if depth == 0 && captured => "it".to_string(),
+            Sym::Local(name) if captured => local(name),
             Sym::Local(name) => address(name),
-            Sym::Param(index) => {
-                let param = function.receiver.iter().chain(&function.params).nth(*index);
-                param.map_or("the argument".to_string(), |p| format!("`{}`", p.name))
-            }
+            Sym::Param(index) => parameter(function, *index),
+            Sym::Upvalue(name) => format!("the value of {}", local(name)),
+            Sym::Pointee(of) => match &**of {
+                Sym::Param(index) => format!("what {} points to", parameter(function, *index)),
+                Sym::Upvalue(name) => format!("what {} points to", local(name)),
+                _ => "it".to_string(),
+            },
             Sym::Env(_) | Sym::Backing(_) => "it".to_string(),
         };
         format!("{subject} {}", self.predicate(function, reason, file, depth))
@@ -210,25 +206,34 @@ impl Report<'_> {
             Why::Stored(Store::Global) => format!("is stored in a module-level variable{at}"),
             Why::Stored(Store::Element) => format!("is stored in an array element{at}"),
             Why::Stored(Store::Appended) => format!("is appended to an array{at}"),
-            Why::Stored(Store::Literal) => format!("is an element of the array literal{at}"),
+            Why::Stored(Store::Copied) => format!("is copied into a new array{at}"),
             Why::Stored(Store::Captured(name)) => format!("is stored in the captured variable {}{at}", local(name)),
             Why::Unknown => format!("is passed to a function value{at}, which may keep it"),
             Why::Thread => format!("is used by the thread started{at}"),
-            Why::Kept { callee, param } => match self.functions.get(callee) {
+            Why::Kept { callee, sym } => match self.functions.get(callee) {
                 Some(callee) => format!(
                     "is passed to {}{at}, where {}",
                     callable(&callee.item),
-                    self.clause(callee, &Sym::Param(*param), file, depth + 1)
+                    self.clause(callee, sym, file, depth + 1)
                 ),
                 None => format!("is passed to a function{at} that keeps it"),
             },
-            Why::Captured { closure, name } => match self.functions.get(closure) {
-                Some(literal) => format!(
-                    "is captured by the function literal{at}, where {}",
-                    self.clause(literal, &Sym::Local(name.clone()), file, depth + 1)
-                ),
-                None => format!("is captured by a function literal{at} that lets it escape"),
-            },
+            Why::Captured { closure, sym } => {
+                let what = match sym {
+                    Sym::Upvalue(name) => format!("is reachable from {}, captured", local(name)),
+                    Sym::Pointee(of) => match &**of {
+                        Sym::Upvalue(name) => format!("is reachable from {}, captured", local(name)),
+                        _ => "is captured".to_string(),
+                    },
+                    _ => "is captured".to_string(),
+                };
+                match self.functions.get(closure) {
+                    Some(literal) => {
+                        format!("{what} by the function literal{at}, where {}", self.clause(literal, sym, file, depth + 1))
+                    }
+                    None => format!("{what} by a function literal{at} that lets it escape"),
+                }
+            }
             Why::Held(Sym::Env(span)) if self.threads.contains(&(function.file.clone(), *span)) => {
                 format!("is used by the thread started at {}", locate(*span))
             }
@@ -240,8 +245,16 @@ impl Report<'_> {
                 ),
                 None => format!("is captured by the function literal at {}", locate(*span)),
             },
+            Why::Held(by @ Sym::Backing(span)) => match function.escapes.reasons.get(by) {
+                Some(reason) => format!(
+                    "is an element of the array literal at {}, which {}",
+                    locate(*span),
+                    self.predicate(function, reason, file, depth + 1)
+                ),
+                None => format!("is an element of the array literal at {}", locate(*span)),
+            },
             Why::Held(Sym::Local(name)) if name.starts_with("thread.") => {
-                let started = function.escapes.declarations.get(name).and_then(|spans| spans.first());
+                let started = function.escapes.declarations.get(name);
                 let at = started.map(|span| format!(" at {}", locate(*span))).unwrap_or_default();
                 format!("is passed to the thread started{at}")
             }
@@ -252,7 +265,9 @@ impl Report<'_> {
                 };
                 format!("is held in {holder}, and {}", self.clause(function, by, file, depth + 1))
             }
-            Why::Outlives(holder) => format!("is held in {}, which is declared outside the loop that makes it", local(holder)),
+            Why::Outlives(holder) => {
+                format!("can be reached from {}, which is declared outside the loop that makes it", local(holder))
+            }
         }
     }
 
@@ -263,6 +278,17 @@ impl Report<'_> {
     }
 }
 
+/// The source name of a local, which an `is` test's variable, or a declaration of a name
+/// declared before, has a suffix after.
+fn source_name(name: &str) -> &str {
+    name.split(['#', '\'']).next().unwrap_or(name)
+}
+
+fn parameter(function: &Function, index: usize) -> String {
+    let param = function.receiver.iter().chain(&function.params).nth(index);
+    param.map_or("the argument".to_string(), |p| format!("`{}`", p.name))
+}
+
 /// How the report names a variable: by its name, or what lowering made it for.
 fn local(name: &str) -> String {
     if name.starts_with("thread.") {
@@ -270,8 +296,7 @@ fn local(name: &str) -> String {
     } else if name.contains('.') {
         "a temporary".to_string()
     } else {
-        // An `is` test's variable is named uniquely after its test.
-        format!("`{}`", name.split('#').next().unwrap_or(name))
+        format!("`{}`", source_name(name))
     }
 }
 
@@ -279,7 +304,7 @@ fn address(name: &str) -> String {
     if name.contains('.') {
         "its address".to_string()
     } else {
-        format!("`&{}`", name.split('#').next().unwrap_or(name))
+        format!("`&{}`", source_name(name))
     }
 }
 

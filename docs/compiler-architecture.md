@@ -149,12 +149,17 @@ local, closure environment, and array literal's storage in the frame. It is a fl
 points-to analysis in the manner of Go's: each value is the set of storage whose address it may
 hold, and an address that reaches a `return`, a global, memory written through a pointer or into a
 heap array, an argument a callee may keep, or an unknown callee makes that storage escape, along
-with whatever it points to. Reads through a pointer yield what the pointed-to variables hold.
-Storage held by a variable declared outside the loop that made it escapes too, since a frame slot
-is shared by every iteration while each pass binds a fresh variable. Per-parameter summaries
-(escapes, flows to the result) let a call such as a pointer-receiver method keep its argument in
-the caller's frame; they are computed to a fixpoint over the whole program, so recursion is
-handled. A C function keeps no pointer it is passed, but may return one derived from an argument.
+with whatever it points to. Reads through a pointer yield what the pointed-to variables, array
+literals, and closure environments hold. `copy` makes the elements it copies escape. Storage reachable from a variable
+declared outside the loop that made it escapes too, since a frame slot is shared by every iteration
+while each pass binds a fresh variable. The analysis keys variables by name, so it first renames
+(`rename.rs`) every declaration after the first of a name to `name'n`, resolving uses as the
+backend's scopes do. Summaries say, per parameter, whether it escapes or flows to the result, and
+separately whether what it points to does, so that a call such as a pointer-receiver method keeps
+its argument in the caller's frame even when the callee keeps something read through it. A
+closure's summary says the same of each captured variable, by position. Summaries are computed to
+a fixpoint over the whole program, so recursion is handled. A C function keeps no pointer it is
+passed, but may return one derived from an argument.
 The analysis keeps the first reason it finds for each escaping symbol (returned, stored where, passed to
 which callee, captured by which closure), and `allocations.rs` turns those reasons, with the operations that
 always allocate, into the allocation report of `cooper check --allocations`

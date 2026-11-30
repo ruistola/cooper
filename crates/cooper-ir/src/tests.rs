@@ -747,6 +747,19 @@ fn a_callee_that_keeps_its_parameter_makes_the_argument_escape() {
 }
 
 #[test]
+fn a_callee_that_keeps_only_what_its_parameter_points_to_makes_only_that_escape() {
+    let source = "struct Node { next: Node^ }\nlet kept: Node^\nfunc keepNext(n: Node^) { kept = n.next }\n\
+        func main() { let inner: Node\n let outer: Node\n outer.next = &inner\n keepNext(&outer) }";
+    assert_eq!(heap(source, "main"), ["inner"]);
+}
+
+#[test]
+fn variables_of_one_name_are_decided_apart() {
+    let source = "func main() { let kept: i32^\n for i in 0..3 do { a := i\n kept = &a }\n for i in 0..3 do { a := i\n b := &a } }";
+    assert_eq!(heap(source, "main"), ["a"]);
+}
+
+#[test]
 fn a_closure_that_is_only_called_keeps_its_environment_and_variables_in_the_frame() {
     let local = "func main() { n := 0\n add := func() { n += 1 }\n add()\n add() }";
     let found = escapes_of(local);
@@ -775,11 +788,15 @@ fn a_slice_of_a_static_array_follows_the_same_rules() {
 }
 
 #[test]
-fn array_literals_stay_in_the_frame_until_they_are_kept() {
-    let local = "func main() { xs := [1, 2, 3]\n xs[0] = 4 }";
-    assert_eq!(escapes_of(local)["main"].2, 1);
-    let returned = "func f(): i32[] { return [1, 2] }\nfunc main() { f() }";
-    assert_eq!(escapes_of(returned)["f"].2, 0);
+fn array_literals_and_their_elements_stay_in_the_frame_until_they_are_kept() {
+    let local = "func main() { a := 1\n xs := [&a, nil]\n p := xs[0]\n xs[1] = nil }";
+    let found = escapes_of(local);
+    assert!(found["main"].0.is_empty());
+    assert_eq!(found["main"].2, 1);
+    let returned = "func f(): (i32^)[] { a := 1\n return [&a] }\nfunc main() { f() }";
+    let found = escapes_of(returned);
+    assert_eq!(found["f"].0, ["a"]);
+    assert_eq!(found["f"].2, 0);
 }
 
 // --- allocation report ---
@@ -837,7 +854,7 @@ func main() {
 }
 
 #[test]
-fn the_allocation_report_names_the_variable_outside_a_loop_and_variables_sharing_a_name() {
+fn the_allocation_report_names_the_variable_outside_a_loop_and_tells_apart_variables_of_one_name() {
     let source = "\
 struct Node { next: Node^ }
 func main() {
@@ -852,11 +869,6 @@ func main() {
 }";
     assert_eq!(
         report(source),
-        [
-            "5:9: `n` is on the heap: `&n` is held in `head`, which is declared outside the loop that makes it \
-             (the analysis does not tell apart the variables of this name declared at 5:9, 9:9)",
-            "9:9: `n` is on the heap: `&n` is held in `head`, which is declared outside the loop that makes it \
-             (the analysis does not tell apart the variables of this name declared at 5:9, 9:9)",
-        ]
+        ["5:9: `n` is on the heap: `&n` can be reached from `head`, which is declared outside the loop that makes it"]
     );
 }

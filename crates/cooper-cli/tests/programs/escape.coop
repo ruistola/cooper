@@ -1,4 +1,5 @@
 # exit: 0
+# stdout: 1 2 5 0 20
 # stdout: 7 3 6 5
 # stdout: 0 1 2
 # stdout: 30 31 32
@@ -8,7 +9,10 @@
 # stdout: 3 3
 # Values whose address may outlive a frame stay valid: an address that is returned, stored
 # through a pointer, passed to a callee that keeps or returns it, captured by a closure that is
-# returned or kept past a loop pass, or taken of a static array that is then sliced and returned.
+# returned or kept past a loop pass, taken of a static array that is then sliced and returned,
+# copied out of an array, kept by a closure that captured a variable holding it, or reachable
+# from a variable declared outside the loop that made it. `clobber` overwrites the stack where
+# a frame just returned from was, so an address left pointing into it reads something else.
 # Values that do not outlive the frame are the same either way, which these also check.
 use {
     std.io,
@@ -102,7 +106,50 @@ func localOnly(): i32 {
     return total
 }
 
+let copied: (i32^)[]
+let stashed: i32^
+
+func copyOut() {
+    a := 1
+    b := 2
+    let xs: (i32^)[2]
+    xs[0] = &a
+    xs[1] = &b
+    copied = xs[..].copy()
+}
+
+func keepCaptured() {
+    a := 5
+    p := &a
+    k := func() { stashed = p }
+    k()
+}
+
+func clobber(n: i32): i32 {
+    let junk: i32[32]
+    for i in 0..32 do junk[i] = n
+    return junk[7]
+}
+
+func firstAndLast(): (i32, i32) {
+    let first: Box^
+    let last: Box^
+    for i in 0..3 do {
+        let a: Point
+        a.x = i * 10
+        b := Box{p: &a}
+        last = &b
+        if i == 0 then first = &b
+    }
+    return (first.p.x, last.p.x)
+}
+
 func main() {
+    copyOut()
+    keepCaptured()
+    clobber(99)
+    (first, last) := firstAndLast()
+    io.println("{copied[0]^} {copied[1]^} {stashed^} {first} {last}")
     p := fresh(7)
     q := viaCallee(3)
     let b: Box

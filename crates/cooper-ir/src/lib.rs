@@ -22,6 +22,7 @@ mod format;
 mod init;
 mod ir;
 mod mono;
+mod rename;
 
 pub use allocations::{allocations, Allocation};
 pub use escape::Escapes;

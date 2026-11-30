@@ -78,8 +78,7 @@ to `string`, formatting), `copy`, the C string conversions, binding a method to 
 the receiver), and `thread` (which copies the call's function and arguments).
 
 The report covers the code `main` reaches, in the program's own files. Calls into the standard library show only
-as reasons, so the allocations inside a library function that allocates do not appear. The analysis keys a
-function's variables by name, and a line notes when variables of the same name share a decision.
+as reasons, so the allocations inside a library function that allocates do not appear.
 
 ## Benchmarks
 

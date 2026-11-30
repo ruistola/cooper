@@ -14,7 +14,7 @@ The compiler is a Rust Cargo workspace.
   to LLVM layouts, `mangle.rs` names symbols, and `function.rs` emits one function body, with
   `function/` extending it by responsibility (control flow, operators, calls, arrays).
 * **cooper-cli** (binary `cooper`) — the host driver: the filesystem loader, the build
-  pipeline, and the `check`, `build`, and `run` commands. All filesystem, process, and `toml`
+  pipeline, and the `check` (with `--allocations`, the allocation report), `build`, and `run` commands. All filesystem, process, and `toml`
   use lives here.
 
 ## Frontend
@@ -155,6 +155,10 @@ is shared by every iteration while each pass binds a fresh variable. Per-paramet
 (escapes, flows to the result) let a call such as a pointer-receiver method keep its argument in
 the caller's frame; they are computed to a fixpoint over the whole program, so recursion is
 handled. A C function keeps no pointer it is passed, but may return one derived from an argument.
+The analysis keeps the first reason it finds for each escaping symbol (returned, stored where, passed to
+which callee, captured by which closure), and `allocations.rs` turns those reasons, with the operations that
+always allocate, into the allocation report of `cooper check --allocations`
+([Performance](./performance.md#allocation-report)).
 
 **Garbage collection.** The backend gives every heap allocation a type descriptor (`gc.rs`) and the driver writes the
 runtime's `cooper.h` and `cooper_gc.c` beside the program; see [Garbage Collector](./garbage-collector.md).

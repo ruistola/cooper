@@ -6,6 +6,7 @@
 //! the system `clang` (or the compiler named by `COOPER_CC`). Every intermediate file
 //! is kept in the build directory, so the emitted IR can be read when debugging.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -87,6 +88,21 @@ pub fn build(project: &Project, native: &Native, build_dir: &Path, options: Opti
     let checked = cooper_frontend::check_project(project).map_err(BuildError::Diagnostics)?;
     let program = cooper_ir::lower_program(&checked).map_err(BuildError::Lower)?;
     link(project, &program, native, build_dir, options, &project.manifest.name)
+}
+
+/// The heap allocation sites of the program `project` builds, in its own files (not the
+/// standard library's); see `cooper_ir::allocations`.
+pub fn allocations(project: &Project) -> Result<Vec<cooper_ir::Allocation>, BuildError> {
+    if project.manifest.kind == ProjectKind::Library {
+        return Err(BuildError::Library);
+    }
+    let full = cooper_frontend::stdlib::with_source_modules(project);
+    let checked = cooper_frontend::check_project(&full).map_err(BuildError::Diagnostics)?;
+    let program = cooper_ir::lower_program(&checked).map_err(BuildError::Lower)?;
+    let own: HashSet<&str> = project.modules.iter().flat_map(|m| &m.files).map(|f| f.name.as_str()).collect();
+    let mut allocations = cooper_ir::allocations(&program, &full);
+    allocations.retain(|a| own.contains(a.file.as_str()));
+    Ok(allocations)
 }
 
 /// A built test program: the executable, and the name of each test, in the order the

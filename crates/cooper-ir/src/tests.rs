@@ -781,3 +781,82 @@ fn array_literals_stay_in_the_frame_until_they_are_kept() {
     let returned = "func f(): i32[] { return [1, 2] }\nfunc main() { f() }";
     assert_eq!(escapes_of(returned)["f"].2, 0);
 }
+
+// --- allocation report ---
+
+/// The allocation report of a one-file program, each site as `line:column: message`.
+fn report(source: &str) -> Vec<String> {
+    let project = stdlib::with_source_modules(&cooper_frontend::Project::snippet(source));
+    let checked = cooper_frontend::check_project(&project).expect("program checks");
+    let program = lower_program(&checked).expect("program lowers");
+    allocations(&program, &project)
+        .into_iter()
+        .filter(|a| a.file == "main")
+        .map(|a| format!("{}:{}: {}", a.line, a.column, a.message))
+        .collect()
+}
+
+#[test]
+fn the_allocation_report_lists_each_heap_allocation_with_its_reason() {
+    let source = "\
+use { std.io }
+struct Point { x: i32, y: i32 }
+let keep: Point^
+(p: Point) func norm(): i32 { return p.x * p.x + p.y * p.y }
+func origin(): Point^ {
+    p := Point{x: 0, y: 0}
+    return &p
+}
+func remember(p: Point^) { keep = p }
+func counter(): func(): i32 {
+    n := 0
+    return func(): i32 { n += 1; return n }
+}
+func main() {
+    a := Point{x: 1, y: 2}
+    remember(&a)
+    f := a.norm
+    let xs: i32[]
+    xs.push(f())
+    words := [\"a\", \"b\"]
+    io.println(\"{origin().x} {words[0]} {counter()()}\")
+}";
+    assert_eq!(
+        report(source),
+        [
+            "6:5: `p` is on the heap: `&p` is returned at 7:5",
+            "11:5: `n` is on the heap: it is captured by the function literal at 12:12, which is returned at 12:5",
+            "12:12: the environment of the function literal is on the heap: it is returned at 12:5",
+            "15:5: `a` is on the heap: `&a` is passed to `remember` at 16:5, where `p` is stored in a module-level variable at 9:28",
+            "17:10: binding `Point.norm` to a value copies the receiver to the heap",
+            "19:5: `push` allocates when the array grows",
+            "21:16: conversion to `string` allocates the text",
+            "21:16: string concatenation allocates the result",
+        ]
+    );
+}
+
+#[test]
+fn the_allocation_report_names_the_variable_outside_a_loop_and_variables_sharing_a_name() {
+    let source = "\
+struct Node { next: Node^ }
+func main() {
+    let head: Node^
+    for i in 0..3 do {
+        n := Node{next: head}
+        head = &n
+    }
+    for i in 0..3 do {
+        n := Node{next: nil}
+    }
+}";
+    assert_eq!(
+        report(source),
+        [
+            "5:9: `n` is on the heap: `&n` is held in `head`, which is declared outside the loop that makes it \
+             (the analysis does not tell apart the variables of this name declared at 5:9, 9:9)",
+            "9:9: `n` is on the heap: `&n` is held in `head`, which is declared outside the loop that makes it \
+             (the analysis does not tell apart the variables of this name declared at 5:9, 9:9)",
+        ]
+    );
+}

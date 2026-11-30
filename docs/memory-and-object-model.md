@@ -20,7 +20,8 @@ the (green-thread) stack when its lifetime is bounded by its scope, and on the h
 it must outlive it; keeping as much as possible on the stack is a goal. A tracing garbage
 collector, modelled on Go's Green Tea collector, reclaims heap memory; there is no manual
 free. The collector does not relocate objects, and it resolves an interior address to its
-containing allocation through span metadata.
+containing allocation through span metadata. `cooper check --allocations` lists what a program puts on the
+heap, and why ([Performance](./performance.md#allocation-report)).
 
 ## Pointers and addressability
 

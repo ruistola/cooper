@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+mod allocations;
 mod decision;
 mod escape;
 mod format;
@@ -22,6 +23,7 @@ mod init;
 mod ir;
 mod mono;
 
+pub use allocations::{allocations, Allocation};
 pub use escape::Escapes;
 pub use ir::*;
 pub use mono::{monomorphize, monomorphize_from, MonoError};

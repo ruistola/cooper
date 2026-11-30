@@ -58,6 +58,29 @@ Statistics cost nothing while allocating: bytes allocated are derived at each co
 sweep is done, free runs of 128 KiB or more are returned to the operating system (`madvise`) while the heap keeps
 more than a tenth over its next goal.
 
+## Allocation report
+
+`cooper check --allocations <file | project-dir>` lists every place the program allocates on the heap, with the
+reason, one line per site, without building or running it:
+
+```
+main.coop:6:5: `p` is on the heap: `&p` is returned at 7:5
+main.coop:11:5: `n` is on the heap: it is captured by the function literal at 12:12, which is returned at 12:5
+main.coop:15:5: `a` is on the heap: `&a` is passed to `remember` at 16:5, where `p` is stored in a module-level variable at 9:28
+main.coop:19:5: `push` allocates when the array grows
+```
+
+A variable, a closure's environment, or an array literal's storage is on the heap when escape analysis finds it may
+outlive its frame. The reason is the first one the analysis found, followed through the variables, closures, and
+functions it reaches, into the standard library if that is where it is kept. Fixing that reason may reveal another.
+The other sites always allocate: growing an array (`push`, `reserve`), building a string (concatenation, conversion
+to `string`, formatting), `copy`, the C string conversions, binding a method to a value receiver (which copies
+the receiver), and `thread` (which copies the call's function and arguments).
+
+The report covers the code `main` reaches, in the program's own files. Calls into the standard library show only
+as reasons, so the allocations inside a library function that allocates do not appear. The analysis keys a
+function's variables by name, and a line notes when variables of the same name share a decision.
+
 ## Benchmarks
 
 `benchmarks/run.sh [name ...]` builds and times each benchmark in Cooper (as built by default, and with

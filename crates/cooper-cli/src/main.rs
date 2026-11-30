@@ -4,19 +4,22 @@ use std::process::ExitCode;
 use cooper_cli::{BuildError, Loaded, Options};
 use cooper_frontend::{Diagnostic, Project};
 
-const USAGE: &str = "usage: cooper <check|build|run> [--nil-panic] [--release] <source-file.coop | project-dir>\n       cooper test [--nil-panic] [--release] <project-dir | file_test.coop> [name-filter]";
+const USAGE: &str = "usage: cooper check [--allocations] <source-file.coop | project-dir>\n       cooper <build|run> [--nil-panic] [--release] <source-file.coop | project-dir>\n       cooper test [--nil-panic] [--release] <project-dir | file_test.coop> [name-filter]";
 
-/// The command-line driver. `check` reports diagnostics, `build` produces an
+/// The command-line driver. `check` reports diagnostics (or, with `--allocations`, the
+/// program's heap allocations), `build` produces an
 /// executable in the build directory, and `run` builds and then runs it, exiting with
 /// its status. A directory is loaded as a project via its `project.toml`; a single
 /// file as a one-module program.
 fn main() -> ExitCode {
     let (flags, args): (Vec<String>, Vec<String>) = std::env::args().skip(1).partition(|arg| arg.starts_with("--"));
     let mut options = Options::default();
+    let mut allocations = false;
     for flag in &flags {
         match flag.as_str() {
             "--nil-panic" => options.nil_panic = true,
             "--release" => options.release = true,
+            "--allocations" => allocations = true,
             _ => {
                 eprintln!("unknown option {flag}\n{USAGE}");
                 return ExitCode::FAILURE;
@@ -31,8 +34,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // `check` and `test` read the test sources too.
-    let load = if matches!(command.as_str(), "check" | "test") { cooper_cli::load_with_tests } else { cooper_cli::load };
+    if allocations && command != "check" {
+        eprintln!("--allocations is an option of `check`\n{USAGE}");
+        return ExitCode::FAILURE;
+    }
+    // `check` and `test` read the test sources too, but the allocation report is of the program `build` builds.
+    let load = if matches!(command.as_str(), "check" | "test") && !allocations { cooper_cli::load_with_tests } else { cooper_cli::load };
     let loaded = match load(Path::new(path)) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -41,6 +48,7 @@ fn main() -> ExitCode {
         }
     };
     match command.as_str() {
+        "check" if allocations => report_allocations(&loaded.project),
         "check" => check(&loaded.project),
         "build" => match build(&loaded, options) {
             Some(executable) => {
@@ -113,6 +121,23 @@ fn check(project: &Project) -> ExitCode {
     }
     report(project, &diagnostics);
     ExitCode::FAILURE
+}
+
+/// Print the heap allocation sites of the program in its own files.
+fn report_allocations(project: &Project) -> ExitCode {
+    match cooper_cli::allocations(project) {
+        Ok(allocations) => {
+            for allocation in &allocations {
+                println!("{allocation}");
+            }
+            println!("{} heap allocation site(s).", allocations.len());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            report_build_error(project, error);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Build the loaded program, reporting any failure, and return its executable.

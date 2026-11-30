@@ -26,8 +26,11 @@
 //!   the optimistic start, so recursion is handled.
 //! * A C function keeps no pointer it is passed (see the C interop rules), but may return one
 //!   derived from an argument.
+//!
+//! Each escaping symbol keeps the first reason found for it, which the allocation report
+//! (`allocations.rs`) shows.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use cooper_frontend::diag::Span;
 use cooper_frontend::resolve::Callable;
@@ -37,16 +40,19 @@ use crate::{Access, Decision, Function, Intrinsic, IrExpr, IrExprKind, IrStmt, I
 
 /// What the backend does with a function's allocations: the names of the variables that
 /// live on the heap, and the closure environments and array literals (by their span) that
-/// live in the frame.
+/// live in the frame. For the allocation report, also where each variable is declared and
+/// why each escaping symbol escapes.
 #[derive(Debug, Clone, Default)]
 pub struct Escapes {
     pub heap_locals: HashSet<String>,
     pub stack_envs: HashSet<Span>,
     pub stack_arrays: HashSet<Span>,
+    pub(crate) declarations: HashMap<String, BTreeSet<Span>>,
+    pub(crate) reasons: BTreeMap<Sym, Reason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Sym {
+pub(crate) enum Sym {
     Local(String),
     Param(usize),
     Env(Span),
@@ -54,6 +60,42 @@ enum Sym {
 }
 
 type Set = BTreeSet<Sym>;
+
+/// Why a symbol escapes, and where (in the function that found it) when there is one place.
+#[derive(Debug, Clone)]
+pub(crate) struct Reason {
+    pub(crate) why: Why,
+    pub(crate) at: Option<Span>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Why {
+    Returned,
+    Stored(Store),
+    /// Passed as parameter `param` to the function `callee` (by [`key`]), which lets it escape.
+    Kept { callee: String, param: usize },
+    /// Passed to a call through a function value.
+    Unknown,
+    /// Captured by the closure `closure` (by [`key`]), whose body lets the variable escape.
+    Captured { closure: String, name: String },
+    /// Used by a started thread.
+    Thread,
+    /// Reached through this symbol, which escapes.
+    Held(Sym),
+    /// Held by this variable, declared outside the loop that makes the symbol.
+    Outlives(String),
+}
+
+/// Where a stored address goes.
+#[derive(Debug, Clone)]
+pub(crate) enum Store {
+    Pointer,
+    Global,
+    Element,
+    Appended,
+    Literal,
+    Captured(String),
+}
 
 /// What a function does with each parameter (the receiver first).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,7 +106,7 @@ struct Summary {
     captured_escapes: BTreeSet<String>,
 }
 
-fn key(item: &Callable, type_args: &[Type]) -> String {
+pub(crate) fn key(item: &Callable, type_args: &[Type]) -> String {
     format!("{item:?}/{type_args:?}")
 }
 
@@ -113,10 +155,13 @@ struct Pass<'a> {
     defs: &'a TypeDefs,
     /// What each variable may hold.
     holds: HashMap<String, Set>,
-    escaped: Set,
-    returned: Set,
+    escaped: BTreeMap<Sym, Reason>,
+    returned: BTreeMap<Sym, Reason>,
     /// The loop nesting (a path of loop ids) each variable is declared at.
     declared: HashMap<String, HashSet<Vec<u32>>>,
+    declarations: HashMap<String, BTreeSet<Span>>,
+    /// The variables each closure (by span) captures.
+    captures: HashMap<Span, Vec<String>>,
     /// Where each environment and array literal is made.
     made: HashMap<Sym, HashSet<Vec<u32>>>,
     /// The captured variables of this function, if it is a lifted closure.
@@ -147,9 +192,11 @@ impl<'a> Pass<'a> {
             all,
             defs,
             holds: HashMap::new(),
-            escaped: Set::new(),
-            returned: Set::new(),
+            escaped: BTreeMap::new(),
+            returned: BTreeMap::new(),
             declared: HashMap::new(),
+            declarations: HashMap::new(),
+            captures: HashMap::new(),
             made: HashMap::new(),
             captured: function.env.iter().flatten().map(|p| p.name.clone()).collect(),
             path: Vec::new(),
@@ -168,11 +215,11 @@ impl<'a> Pass<'a> {
             self.path.clear();
             let function = self.function;
             for (index, param) in function.receiver.iter().chain(&function.params).enumerate() {
-                self.declare(&param.name);
+                self.declare(&param.name, param.span);
                 self.add(&param.name, Set::from([Sym::Param(index)]));
             }
             for captured in function.env.iter().flatten() {
-                self.declare(&captured.name);
+                self.declare(&captured.name, captured.span);
             }
             self.stmts(&function.body);
             if !self.changed {
@@ -184,11 +231,12 @@ impl<'a> Pass<'a> {
 
     // --- state ---
 
-    fn declare(&mut self, name: &str) {
+    fn declare(&mut self, name: &str, span: Span) {
         let path = self.path.clone();
         if self.declared.entry(name.to_string()).or_default().insert(path) {
             self.changed = true;
         }
+        self.declarations.entry(name.to_string()).or_default().insert(span);
     }
 
     fn add(&mut self, name: &str, set: Set) {
@@ -200,12 +248,31 @@ impl<'a> Pass<'a> {
 
     /// What a variable may hold, and what those variables hold in turn.
     fn deep(&self, set: &Set) -> Set {
-        let mut all = set.clone();
+        self.reach(set).into_keys().collect()
+    }
+
+    /// [`deep`](Self::deep), with the symbol each one is reached through: the variable holding
+    /// it, or the closure in `set` capturing it.
+    fn reach(&self, set: &Set) -> BTreeMap<Sym, Option<Sym>> {
+        let capturer = |name: &String| {
+            set.iter().find(|s| matches!(s, Sym::Env(span) if self.captures.get(span).is_some_and(|c| c.contains(name))))
+        };
+        let mut all: BTreeMap<Sym, Option<Sym>> = set
+            .iter()
+            .map(|sym| {
+                let parent = match sym {
+                    Sym::Local(name) => capturer(name).cloned(),
+                    _ => None,
+                };
+                (sym.clone(), parent)
+            })
+            .collect();
         let mut pending: Vec<Sym> = set.iter().cloned().collect();
         while let Some(sym) = pending.pop() {
-            if let Sym::Local(name) = sym {
-                for held in self.holds.get(&name).into_iter().flatten() {
-                    if all.insert(held.clone()) {
+            if let Sym::Local(name) = &sym {
+                for held in self.holds.get(name).into_iter().flatten() {
+                    if !all.contains_key(held) {
+                        all.insert(held.clone(), Some(sym.clone()));
                         pending.push(held.clone());
                     }
                 }
@@ -229,18 +296,25 @@ impl<'a> Pass<'a> {
         out
     }
 
-    fn sink(&mut self, set: &Set) {
-        let reach = self.deep(set);
-        let before = self.escaped.len();
-        self.escaped.extend(reach);
-        self.changed |= self.escaped.len() != before;
+    fn sink(&mut self, set: &Set, why: Why, at: Span) {
+        let reasons = self.reasons(set, why, at);
+        self.changed |= extend(&mut self.escaped, reasons);
     }
 
-    fn send_back(&mut self, set: &Set) {
-        let reach = self.deep(set);
-        let before = self.returned.len();
-        self.returned.extend(reach);
-        self.changed |= self.returned.len() != before;
+    fn send_back(&mut self, set: &Set, at: Span) {
+        let reasons = self.reasons(set, Why::Returned, at);
+        self.changed |= extend(&mut self.returned, reasons);
+    }
+
+    /// The reason each symbol `set` reaches escapes when `set` does for `why`.
+    fn reasons(&self, set: &Set, why: Why, at: Span) -> Vec<(Sym, Reason)> {
+        self.reach(set)
+            .into_iter()
+            .map(|(sym, parent)| {
+                let why = parent.map_or_else(|| why.clone(), Why::Held);
+                (sym, Reason { why, at: Some(at) })
+            })
+            .collect()
     }
 
     // --- statements ---
@@ -259,7 +333,7 @@ impl<'a> Pass<'a> {
     fn stmt(&mut self, stmt: &IrStmt) {
         match &stmt.kind {
             IrStmtKind::Var { name, init, .. } => {
-                self.declare(name);
+                self.declare(name, stmt.span);
                 if let Some(init) = init {
                     let value = self.eval(init);
                     self.add(name, value);
@@ -271,7 +345,7 @@ impl<'a> Pass<'a> {
             IrStmtKind::Return(value) => {
                 if let Some(value) = value {
                     let set = self.eval(value);
-                    self.send_back(&set);
+                    self.send_back(&set, stmt.span);
                 }
             }
             IrStmtKind::While { cond, body, .. } => self.looped(|this| {
@@ -282,7 +356,7 @@ impl<'a> Pass<'a> {
                 self.eval(start);
                 self.eval(end);
                 self.looped(|this| {
-                    this.declare(var);
+                    this.declare(var, stmt.span);
                     this.stmts(body);
                 });
             }
@@ -290,10 +364,10 @@ impl<'a> Pass<'a> {
                 let held = self.eval(array);
                 let items = self.union(&held, &self.load(&held));
                 self.looped(|this| {
-                    this.declare(&elem.name);
+                    this.declare(&elem.name, stmt.span);
                     this.add(&elem.name, items);
                     if let Some(index) = index {
-                        this.declare(&index.name);
+                        this.declare(&index.name, stmt.span);
                     }
                     this.stmts(body);
                 });
@@ -302,7 +376,7 @@ impl<'a> Pass<'a> {
             IrStmtKind::Break | IrStmtKind::Continue => {}
             IrStmtKind::Match { scrutinee, actions, tree } => {
                 let held = self.eval(scrutinee);
-                self.bindings(tree, &held);
+                self.bindings(tree, &held, stmt.span);
                 self.stmts(actions);
             }
         }
@@ -313,18 +387,18 @@ impl<'a> Pass<'a> {
     }
 
     /// Declare the names a decision tree binds, each holding what the scrutinee does.
-    fn bindings(&mut self, tree: &Decision, held: &Set) {
+    fn bindings(&mut self, tree: &Decision, held: &Set, span: Span) {
         match tree {
             Decision::Leaf { bindings, .. } => {
                 for binding in bindings {
-                    self.declare(&binding.name);
+                    self.declare(&binding.name, span);
                     self.add(&binding.name, held.clone());
                 }
             }
             Decision::Switch { cases, default, .. } => {
-                cases.iter().for_each(|c| self.bindings(&c.tree, held));
+                cases.iter().for_each(|c| self.bindings(&c.tree, held, span));
                 if let Some(default) = default {
-                    self.bindings(default, held);
+                    self.bindings(default, held, span);
                 }
             }
             Decision::Fail => {}
@@ -389,7 +463,7 @@ impl<'a> Pass<'a> {
                 self.eval_children_of_place(target);
                 self.add(&root, value.clone());
             }
-            _ => {
+            root => {
                 // The pointer or array stored through, and the index, are evaluated.
                 match &target.kind {
                     IrExprKind::Deref(pointer) => {
@@ -405,7 +479,11 @@ impl<'a> Pass<'a> {
                     }
                     _ => {}
                 }
-                self.sink(value);
+                let store = match root {
+                    Some(root) => Store::Captured(root),
+                    None => store_kind(target),
+                };
+                self.sink(value, Why::Stored(store), target.span);
             }
         }
     }
@@ -458,14 +536,18 @@ impl<'a> Pass<'a> {
             IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures } => {
                 let env = Sym::Env(expr.span);
                 self.made.entry(env.clone()).or_default().insert(self.path.clone());
+                self.captures.insert(expr.span, captures.clone());
                 let mut set: Set = captures.iter().map(|c| Sym::Local(c.clone())).collect();
                 set.insert(env);
                 // The environment points at each captured variable, so reaching the closure
                 // reaches them (a variable it captures that its body lets escape escapes at once).
                 if let IrExprKind::Closure { item, type_args, .. } = &expr.kind {
-                    if let Some(summary) = self.summaries.get(&key(item, type_args)) {
-                        let escaping: Set = summary.captured_escapes.iter().map(|c| Sym::Local(c.clone())).collect();
-                        self.sink(&escaping);
+                    let closure = key(item, type_args);
+                    if let Some(summary) = self.summaries.get(&closure) {
+                        for name in summary.captured_escapes.clone() {
+                            let why = Why::Captured { closure: closure.clone(), name: name.clone() };
+                            self.sink(&Set::from([Sym::Local(name)]), why, expr.span);
+                        }
                     }
                 }
                 set
@@ -506,14 +588,14 @@ impl<'a> Pass<'a> {
             }
             IrExprKind::Let { name, value } => {
                 let held = self.eval(value);
-                self.declare(name);
+                self.declare(name, expr.span);
                 self.add(name, held.clone());
                 held
             }
             IrExprKind::LetTuple { bindings, value } => {
                 let held = self.eval(value);
                 for binding in bindings {
-                    self.declare(&binding.name);
+                    self.declare(&binding.name, expr.span);
                     self.add(&binding.name, held.clone());
                 }
                 held
@@ -524,7 +606,7 @@ impl<'a> Pass<'a> {
             }
             IrExprKind::Match { scrutinee, actions, tree } => {
                 let held = self.eval(scrutinee);
-                self.bindings(tree, &held);
+                self.bindings(tree, &held, expr.span);
                 self.eval_all(actions).into_iter().flatten().collect()
             }
             IrExprKind::Call { callee, args } => self.call(callee, args),
@@ -543,33 +625,34 @@ impl<'a> Pass<'a> {
 
     fn call(&mut self, callee: &IrExpr, args: &[IrExpr]) -> Set {
         let mut passed: Vec<Set> = Vec::new();
-        let summary = match &callee.kind {
+        let known = match &callee.kind {
             IrExprKind::FuncRef { item, type_args } => {
                 if matches!(item, Callable::Extern { .. }) {
                     // C keeps no pointer it is given, but may return one derived from them.
                     let sets = self.eval_all(args);
                     return sets.iter().flat_map(|s| self.deep(s)).collect();
                 }
-                self.summaries.get(&key(item, type_args)).cloned().or_else(|| {
-                    // Not summarized yet: optimistic, as the fixpoint expects.
-                    self.by_key.get(&key(item, type_args)).map(|_| Summary::default())
-                })
+                Some(key(item, type_args))
             }
             IrExprKind::Method { receiver, item, type_args } => {
                 let method = key(item, type_args);
                 passed.push(self.method_receiver(receiver, &method));
-                self.summaries.get(&method).cloned().or_else(|| self.by_key.get(&method).map(|_| Summary::default()))
+                Some(method)
             }
             _ => None,
         };
+        // A callee not summarized yet is optimistic, as the fixpoint expects.
+        let summary = known.as_ref().and_then(|k| {
+            self.summaries.get(k).cloned().or_else(|| self.by_key.get(k).map(|_| Summary::default()))
+        });
         passed.extend(self.eval_all(args));
-        let Some(summary) = summary else {
+        let (Some(summary), Some(known)) = (summary, known) else {
             // An unknown callee may keep what it is passed, and return that or anything it
             // holds (a closure's captured variables).
             let held = self.eval(callee);
             let mut passed_all: Set = Set::new();
             passed_all.extend(passed.iter().flatten().cloned());
-            self.sink(&passed_all);
+            self.sink(&passed_all, Why::Unknown, callee.span);
             let mut all = held;
             all.extend(passed_all);
             return self.deep(&all);
@@ -578,7 +661,7 @@ impl<'a> Pass<'a> {
         let mut result = Set::new();
         for (index, set) in passed.iter().enumerate() {
             if summary.escapes.get(index).copied().unwrap_or(false) {
-                self.sink(set);
+                self.sink(set, Why::Kept { callee: known.clone(), param: index }, callee.span);
             }
             if summary.to_result.get(index).copied().unwrap_or(false) {
                 result.extend(self.deep(set));
@@ -598,7 +681,7 @@ impl<'a> Pass<'a> {
                 }
                 // The elements are stored in the literal's storage, which may be kept.
                 for set in &sets {
-                    self.sink(set);
+                    self.sink(set, Why::Stored(Store::Literal), expr.span);
                 }
                 let site = Sym::Backing(expr.span);
                 self.made.entry(site.clone()).or_default().insert(self.path.clone());
@@ -615,7 +698,7 @@ impl<'a> Pass<'a> {
                 let value = self.eval(&args[2]);
                 match (is_static(&args[0]), self.root(&args[0])) {
                     (true, Some(root)) if !self.captured.contains(&root) => self.add(&root, value),
-                    _ => self.sink(&value),
+                    _ => self.sink(&value, Why::Stored(Store::Element), expr.span),
                 }
                 let _ = array;
                 Set::new()
@@ -623,7 +706,7 @@ impl<'a> Pass<'a> {
             ArrayPush => {
                 self.eval(&args[0]);
                 let value = self.eval(&args[1]);
-                self.sink(&value);
+                self.sink(&value, Why::Stored(Store::Appended), expr.span);
                 value
             }
             ArrayReserve => {
@@ -664,14 +747,15 @@ impl<'a> Pass<'a> {
                 Set::new()
             }
             // Formatting reads what it is given and keeps nothing.
-            _ if format!("{op:?}").starts_with("Format") || format!("{op:?}").starts_with("Pad") => {
+            FormatBegin | FormatPrint | FormatTake | FormatText | FormatQuoted | FormatScalar | FormatEnter
+            | FormatLeave | FormatLabel | FormatReference | Format(_) | FormatRadix(_) | FormatFixed { .. } | Pad { .. } => {
                 self.eval_all(args);
                 Set::new()
             }
-            _ => {
+            Spawn => {
                 let sets = self.eval_all(args);
                 for set in &sets {
-                    self.sink(set);
+                    self.sink(set, Why::Thread, expr.span);
                 }
                 Set::new()
             }
@@ -683,13 +767,16 @@ impl<'a> Pass<'a> {
     fn finish(&mut self) -> Result_ {
         let function = self.function;
         let params = function.receiver.iter().chain(&function.params).count();
-        let summary_escapes: Vec<bool> = (0..params).map(|i| self.escaped.contains(&Sym::Param(i))).collect();
-        let summary_result: Vec<bool> = (0..params).map(|i| self.returned.contains(&Sym::Param(i))).collect();
+        let summary_escapes: Vec<bool> = (0..params).map(|i| self.escaped.contains_key(&Sym::Param(i))).collect();
+        let summary_result: Vec<bool> = (0..params).map(|i| self.returned.contains_key(&Sym::Param(i))).collect();
 
         // A symbol held by a variable declared outside the loop that made it cannot live in
         // the frame: the frame slot is shared by every iteration.
-        let mut outlived: HashSet<Sym> = HashSet::new();
-        for (name, held) in &self.holds {
+        let mut outlived: BTreeMap<Sym, Reason> = BTreeMap::new();
+        let mut holders: Vec<(&String, &Set)> = self.holds.iter().collect();
+        // The reason names the first holder, preferably a variable of the program over a temporary.
+        holders.sort_by_key(|(name, _)| (name.contains('.'), name.as_str()));
+        for (name, held) in holders {
             let Some(declared) = self.declared.get(name) else { continue };
             for sym in held {
                 let made: HashSet<Vec<u32>> = match sym {
@@ -699,11 +786,13 @@ impl<'a> Pass<'a> {
                 };
                 let unsafe_ = made.iter().any(|at| declared.iter().any(|holder| !holder.starts_with(at)));
                 if unsafe_ {
-                    outlived.insert(sym.clone());
+                    outlived.entry(sym.clone()).or_insert(Reason { why: Why::Outlives(name.clone()), at: None });
                 }
             }
         }
-        let escapes = |sym: &Sym| self.escaped.contains(sym) || self.returned.contains(sym) || outlived.contains(sym);
+        let mut reasons = self.escaped.clone();
+        extend(&mut reasons, self.returned.clone().into_iter().chain(outlived).collect());
+        let escapes = |sym: &Sym| reasons.contains_key(sym);
 
         let mut result = Escapes::default();
         for name in self.declared.keys() {
@@ -748,10 +837,34 @@ impl<'a> Pass<'a> {
             .filter(|name| escapes(&Sym::Local((*name).clone())))
             .cloned()
             .collect();
+        result.declarations = result.heap_locals.iter().map(|name| (name.clone(), self.declarations[name].clone())).collect();
+        result.reasons = reasons;
         Result_ {
             summary: Summary { escapes: summary_escapes, to_result: summary_result, captured_escapes },
             escapes: result,
         }
+    }
+}
+
+/// Add the reasons of symbols `map` has none for, telling whether there were any.
+fn extend(map: &mut BTreeMap<Sym, Reason>, reasons: Vec<(Sym, Reason)>) -> bool {
+    let before = map.len();
+    for (sym, reason) in reasons {
+        map.entry(sym).or_insert(reason);
+    }
+    map.len() != before
+}
+
+/// Where a store into `target`, a place outside the frame, goes.
+fn store_kind(target: &IrExpr) -> Store {
+    match &target.kind {
+        IrExprKind::Global { .. } => Store::Global,
+        IrExprKind::Field { target, .. } if !matches!(target.ty, Type::Pointer(_)) => store_kind(target),
+        IrExprKind::Intrinsic { op: Intrinsic::ArrayGet, args } if matches!(args[0].ty, Type::StaticArray(..)) => {
+            store_kind(&args[0])
+        }
+        IrExprKind::Intrinsic { op: Intrinsic::ArrayGet, .. } => Store::Element,
+        _ => Store::Pointer,
     }
 }
 

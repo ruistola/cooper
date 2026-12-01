@@ -1,0 +1,72 @@
+# exit: 0
+# stdout: 900 73950
+# stdout: 499500 1000
+# stdout: 2000000 1999999
+# stdout: 4 item 99 42
+# Storage that escape analysis puts on the thread's local stack stays valid while it is used: what
+# a function returns goes to its caller, which frees it with its own; what a loop pass makes is freed
+# at the next pass, which reuses the space; an array grown across a loop's passes keeps its storage;
+# heap objects reachable only from local stack storage survive collections (the test harness also runs
+# this program collecting at every allocation); and an array too big for the local stack moves to the
+# heap. `#noalloc` and `#local` hold for storage on the local stack.
+use {
+    std.io,
+}
+
+struct Node {
+    value: i64,
+}
+
+# The decimal digits of `n`, least significant first.
+#noalloc
+func digits(n: i64): i64[] {
+    let out: i64[]
+    m := n
+    do {
+        out.push(m % 10)
+        m /= 10
+    } while m > 0
+    return out
+}
+
+func label(i: i64): string {
+    return "item {i}"
+}
+
+# A counter that starts at `start`.
+func counter(start: i64): func(): i64 {
+    n := start
+    return func(): i64 {
+        n += 1
+        return n
+    }
+}
+
+func main() {
+    digitSum := 0
+    labelled := 0
+    for i in 0..100 do {
+        for d in digits(i) do digitSum += d
+        labelled += label(i).length() * 100 + i
+    }
+    io.println("{digitSum} {labelled}")
+
+    # `nodes` grows on the local stack, and each node is on the heap, since it outlives its pass.
+    let nodes: (Node^)[]
+    for i in 0..1000 do {
+        node := Node{value: i}
+        nodes.push(&node)
+    }
+    sum := 0
+    for node in nodes do sum += node.value
+    io.println("{sum} {nodes.length()}")
+
+    let big: i64[]
+    for i in 0..2000000 do big.push(i)
+    io.println("{big.length()} {big[big.length() - 1]}")
+
+    #local next := counter(1)
+    next()
+    #local xs := [label(99), "x"]
+    io.println("{next() + digits(1).length()} {xs[0]} {digits(42)[1]}{digits(42)[0]}")
+}

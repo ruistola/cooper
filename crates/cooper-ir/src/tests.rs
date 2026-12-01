@@ -730,11 +730,17 @@ fn an_address_used_only_for_a_call_that_keeps_nothing_stays_in_the_frame() {
     assert!(heap(&source, "main").is_empty());
 }
 
+/// Where the escape analysis puts the storage `storage` of a function of a program on the local stack, if it does.
+fn placement(source: &str, function: &str, storage: Storage) -> Option<Placement> {
+    escapes_of(source).remove(function).unwrap_or_else(|| panic!("no function {function}")).placements.get(&storage).copied()
+}
+
 #[test]
 fn an_address_that_is_stored_or_returned_through_a_callee_escapes() {
-    // A callee that returns its parameter returns the caller's variable too.
+    // A callee that returns its parameter returns the caller's variable too, which goes where the caller asks.
     let through = format!("{POINT}func f(): Point^ {{ let a: Point\n return keep(&a) }}\nfunc main() {{ f() }}");
-    assert_eq!(heap(&through, "f"), ["a"]);
+    assert!(heap(&through, "f").is_empty());
+    assert_eq!(placement(&through, "f", Storage::Local("a".to_string())), Some(Placement::Result));
     let stored = format!("{POINT}struct Holder {{ p: Point^ }}\nfunc f(h: Holder^) {{ let a: Point\n h.p = &a }}\nfunc main() {{ f(nil) }}");
     assert_eq!(heap(&stored, "f"), ["a"]);
 }
@@ -789,9 +795,11 @@ fn a_closure_that_is_only_called_keeps_its_environment_and_variables_in_the_fram
     let found = escapes_of(local);
     assert!(found["main"].heap_locals.is_empty());
     assert_eq!(found["main"].stack_envs.len(), 1);
-    let escaping = "func make(): func(): i32 { n := 0\n return func(): i32 { n += 1\n return n } }\nfunc main() { make() }";
-    assert_eq!(heap(escaping, "make"), ["n"]);
-    assert!(escapes_of(escaping)["make"].stack_envs.is_empty());
+    // A returned closure's environment and variables go where the caller asks.
+    let returned = "func make(): func(): i32 { n := 0\n return func(): i32 { n += 1\n return n } }\nfunc main() { make() }";
+    assert!(heap(returned, "make").is_empty());
+    assert!(escapes_of(returned)["make"].stack_envs.is_empty());
+    assert_eq!(placement(returned, "make", Storage::Local("n".to_string())), Some(Placement::Result));
 }
 
 #[test]
@@ -817,8 +825,27 @@ fn array_literals_and_their_elements_stay_in_the_frame_until_they_are_kept() {
     assert!(found["main"].heap_locals.is_empty());
     assert_eq!(found["main"].stack_arrays.len(), 1);
     let returned = "func f(): (i32^)[] { a := 1\n return [&a] }\nfunc main() { f() }";
-    assert_eq!(heap(returned, "f"), ["a"]);
     assert!(escapes_of(returned)["f"].stack_arrays.is_empty());
+    assert_eq!(placement(returned, "f", Storage::Local("a".to_string())), Some(Placement::Result));
+}
+
+#[test]
+fn a_loop_frees_what_its_passes_make_unless_an_array_grows_across_them() {
+    let pass = "func main() { total := 0\n for i in 0..3 do { s := \"{i}\"\n total += s.length() } }";
+    let found = escapes_of(pass).remove("main").expect("main");
+    assert_eq!(found.resets.len(), 1);
+    assert_eq!(found.placements.values().collect::<Vec<_>>(), [&Placement::Local]);
+    // The array's growth stays on the local stack across passes, which then free nothing. A
+    // growth outside the loop does not change that.
+    let grown = "func main() { let xs: i64[]\n xs.reserve(2)\n for i in 0..3 do xs.push(i)\n xs.length() }";
+    let found = escapes_of(grown).remove("main").expect("main");
+    assert!(found.resets.is_empty());
+    assert_eq!(found.placements.values().collect::<Vec<_>>(), [&Placement::Local, &Placement::Local]);
+    // When passes free what they make, the growth that outlives them goes to the heap.
+    let both = "func main() { let xs: i64[]\n for i in 0..3 do { s := \"{i}\"\n xs.push(s.length()) }\n xs.length() }";
+    let found = escapes_of(both).remove("main").expect("main");
+    assert_eq!(found.resets.len(), 1);
+    assert_eq!(found.placements.len(), 1);
 }
 
 // --- allocation report ---
@@ -851,6 +878,7 @@ func counter(): func(): i32 {
     n := 0
     return func(): i32 { n += 1; return n }
 }
+let names: string[]
 func main() {
     a := Point{x: 1, y: 2}
     remember(&a)
@@ -861,19 +889,20 @@ func main() {
     io.println(\"{origin().x} {words[0]} {counter()()}\")
     keep = origin()
     make := origin
+    let last: string
+    for i in 0..3 do last = \"{i}\"
+    io.println(last)
+    names.push(words[1])
 }";
     assert_eq!(
         report(source),
         [
-            "11:5: `n` is on the heap: it is captured by the function literal at 12:12, which is returned at 12:5",
-            "12:12: the environment of the function literal is on the heap: it is returned at 12:5",
-            "15:5: `a` is on the heap: `&a` is passed to `remember` at 16:5, where `p` is stored in a module-level variable at 9:28",
-            "17:10: binding `Point.norm` to a value copies the receiver to the heap",
-            "19:5: `push` allocates when the array grows",
-            "21:16: conversion to `string` allocates the text",
-            "21:16: string concatenation allocates the result",
-            "22:12: the result of `origin` is on the heap: it is stored in a module-level variable at 22:5",
-            "23:13: a call of `origin` through a function value allocates its result on the heap",
+            "16:5: `a` is on the heap: `&a` is passed to `remember` at 17:5, where `p` is stored in a module-level variable at 9:28",
+            "18:10: binding `Point.norm` to a value copies the receiver to the heap",
+            "23:12: the result of `origin` is on the heap: it is stored in a module-level variable at 23:5",
+            "24:13: a call of `origin` through a function value allocates its result on the heap",
+            "26:29: conversion to `string` allocates the text: it is made in a pass of the loop at 26:5 and outlives it",
+            "28:5: `push` allocates when the array grows: it is stored in a module-level variable at 28:5",
         ]
     );
 }
@@ -927,9 +956,9 @@ func sum(xs: i32[]): i32 {
 }
 #noalloc
 func total(xs: i32[]): i32 { return sum(xs) }
-func grow(xs: i32[]) { xs.push(0) }
+func grow(xs: i32[]^) { xs.push(0) }
 #noalloc
-func refill(xs: i32[]) { grow(xs) }
+func refill(xs: i32[]^) { grow(xs) }
 #noalloc
 func apply(f: func(i32): i32): i32 { return f(1) }
 func main() {
@@ -943,13 +972,13 @@ func main() {
     #local xs := [1, 2]
     #local ys := [3, 4]
     keep(&ys[0])
-    refill(xs)
+    refill(&xs)
     io.println(\"{total(xs)} {apply(f)}\")
 }";
     assert_eq!(
         broken(source),
         [
-            "13:1: `refill` allocates: it calls `grow` (14:26), where `push` allocates when the array grows (12:24)",
+            "13:1: `refill` allocates: it calls `grow` (14:27), where `push` allocates when the array grows: it is stored through a pointer at 12:25 (12:25)",
             "15:1: `apply` allocates: it calls a function value (16:45), which may allocate",
             "19:5: `b` is on the heap: `&b` is passed to `keep` at 20:5, where `p` is stored in a module-level variable at 4:22",
             "23:5: the function literal's environment is on the heap: it is stored in a module-level variable at 24:5",

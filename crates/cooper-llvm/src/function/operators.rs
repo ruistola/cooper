@@ -441,9 +441,10 @@ impl Emitter<'_, '_> {
         let value = self.expr(operand)?.expect("a formatted value is a scalar");
         let string = Type::Primitive("string".to_string());
         if is_rune(&operand.ty) {
-            self.module.declare("declare void @cooper_format_rune(i32, ptr)");
+            self.module.declare("declare void @cooper_format_rune(i32, ptr, i32)");
             let out = self.slot(None, &string, span)?;
-            self.inst(&format!("call void @cooper_format_rune(i32 {}, ptr {})", value.operand, out.ptr));
+            let local = self.local_flag(Storage::Built(span));
+            self.inst(&format!("call void @cooper_format_rune(i32 {}, ptr {}, i32 {local})", value.operand, out.ptr));
             return Ok(self.load(&out).expect("a string has a value"));
         }
         match Scalar::of(&operand.ty) {
@@ -462,8 +463,9 @@ impl Emitter<'_, '_> {
                 let wide = self.widen_index(&value, &operand.ty);
                 self.module.declare(FORMAT_INT_DECL);
                 let out = self.slot(None, &string, span)?;
+                let local = self.local_flag(Storage::Built(span));
                 self.inst(&format!(
-                    "call void @cooper_format_int(i64 {wide}, i32 {}, ptr {})",
+                    "call void @cooper_format_int(i64 {wide}, i32 {}, ptr {}, i32 {local})",
                     i32::from(signed),
                     out.ptr
                 ));
@@ -477,8 +479,9 @@ impl Emitter<'_, '_> {
                 };
                 self.module.declare(FORMAT_FLOAT_DECL);
                 let out = self.slot(None, &string, span)?;
+                let local = self.local_flag(Storage::Built(span));
                 self.inst(&format!(
-                    "call void @cooper_format_float(double {wide}, i32 {}, ptr {})",
+                    "call void @cooper_format_float(double {wide}, i32 {}, ptr {}, i32 {local})",
                     i32::from(bits == 32),
                     out.ptr
                 ));
@@ -521,9 +524,10 @@ impl Emitter<'_, '_> {
                 Ok(None)
             }
             Intrinsic::FormatTake => {
-                self.module.declare("declare void @cooper_format_take(ptr)");
+                self.module.declare("declare void @cooper_format_take(ptr, i32)");
                 let out = self.slot(None, &string, span)?;
-                self.inst(&format!("call void @cooper_format_take(ptr {})", out.ptr));
+                let local = self.local_flag(Storage::Built(span));
+                self.inst(&format!("call void @cooper_format_take(ptr {}, i32 {local})", out.ptr));
                 Ok(self.load(&out))
             }
             Intrinsic::FormatText | Intrinsic::FormatQuoted => {
@@ -574,10 +578,11 @@ impl Emitter<'_, '_> {
                     unreachable!("a radix formats an integer");
                 };
                 let wide = self.widen_index(&value, &args[0].ty);
-                self.module.declare("declare void @cooper_format_radix(i64, i32, i32, i32, ptr)");
+                self.module.declare("declare void @cooper_format_radix(i64, i32, i32, i32, ptr, i32)");
                 let out = self.slot(None, &string, span)?;
+                let local = self.local_flag(Storage::Built(span));
                 self.inst(&format!(
-                    "call void @cooper_format_radix(i64 {wide}, i32 {bits}, i32 {}, i32 {}, ptr {})",
+                    "call void @cooper_format_radix(i64 {wide}, i32 {bits}, i32 {}, i32 {}, ptr {}, i32 {local})",
                     radix.base,
                     i32::from(radix.upper),
                     out.ptr
@@ -590,9 +595,10 @@ impl Emitter<'_, '_> {
                     Some(Scalar::Float { bits: 32 }) => self.assign(&format!("fpext float {} to double", value.operand)),
                     _ => value.operand,
                 };
-                self.module.declare("declare void @cooper_format_fixed(double, i32, ptr)");
+                self.module.declare("declare void @cooper_format_fixed(double, i32, ptr, i32)");
                 let out = self.slot(None, &string, span)?;
-                self.inst(&format!("call void @cooper_format_fixed(double {wide}, i32 {precision}, ptr {})", out.ptr));
+                let local = self.local_flag(Storage::Built(span));
+                self.inst(&format!("call void @cooper_format_fixed(double {wide}, i32 {precision}, ptr {}, i32 {local})", out.ptr));
                 Ok(self.load(&out))
             }
             Intrinsic::Pad { width, align, fill, zero } => {
@@ -603,10 +609,11 @@ impl Emitter<'_, '_> {
                     Align::Right => 1,
                     Align::Center => 2,
                 };
-                self.module.declare("declare void @cooper_pad(ptr, i64, i64, i32, i32, i32, ptr)");
+                self.module.declare("declare void @cooper_pad(ptr, i64, i64, i32, i32, i32, ptr, i32)");
                 let out = self.slot(None, &string, span)?;
+                let local = self.local_flag(Storage::Built(span));
                 self.inst(&format!(
-                    "call void @cooper_pad(ptr {data}, i64 {length}, i64 {width}, i32 {align}, i32 {}, i32 {}, ptr {})",
+                    "call void @cooper_pad(ptr {data}, i64 {length}, i64 {width}, i32 {align}, i32 {}, i32 {}, ptr {}, i32 {local})",
                     u32::from(fill),
                     i32::from(zero),
                     out.ptr

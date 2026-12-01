@@ -1,11 +1,12 @@
 //! The allocation report: every place a program allocates on the heap, and why.
 //!
-//! A variable, a closure's environment, or an array literal's storage is on the heap when
-//! escape analysis (`escape.rs`) finds it may outlive its frame, and the report gives the
-//! first reason the analysis found, following it through the variables, closures, and
-//! callees it passes through. The other sites are operations the backend always implements
-//! with a heap allocation: growing an array, building a string, binding a method to a copy
-//! of its receiver.
+//! A variable, a closure's environment, an array literal's storage, a grown array, or a built
+//! string is on the heap when escape analysis (`escape.rs`) places it neither in the frame
+//! nor on the local stack, and the report gives the first reason the analysis found,
+//! following it through the variables, closures, and callees it passes through. What a
+//! function returns is reported at the calls that put it on the heap. The other sites always
+//! allocate on the heap: binding a method to a copy of its receiver, the C string
+//! conversions, and `thread`.
 //!
 //! The same sites check the `#local` and `#noalloc` directives: a `#local` variable must not be
 //! on the heap, and a `#noalloc` function must have no site and call no function that has one,
@@ -20,7 +21,7 @@ use cooper_frontend::resolve::Callable;
 use cooper_frontend::types::Type;
 use cooper_frontend::{CheckedProject, Diagnostic, Project};
 
-use crate::escape::{key, Destination, Reason, Site, Store, Sym, Why};
+use crate::escape::{key, Destination, Reason, Site, Storage, Store, Sym, Why};
 use crate::{visit_exprs_mut, Function, Intrinsic, IrExprKind, Program};
 
 /// A heap allocation site: where it is, and what allocates there and why.
@@ -79,8 +80,11 @@ pub fn contracts(program: &Program, checked: &CheckedProject, project: &Project)
                 broken.entry((file, contract.directive)).or_insert(format!("{} is on the heap: {clause}", local(name)));
             }
             let Some(init) = contract.init else { continue };
-            for (sym, what) in [(Sym::Env(init), "the function literal's environment"), (Sym::Backing(init), "the array literal")] {
-                if escapes.reasons.contains_key(&sym) {
+            for (sym, storage, what) in [
+                (Sym::Env(init), Storage::Env(init), "the function literal's environment"),
+                (Sym::Backing(init), Storage::Backing(init), "the array literal"),
+            ] {
+                if escapes.reasons.contains_key(&sym) && !escapes.placements.contains_key(&storage) {
                     let clause = report.clause(function, &sym, file, 0);
                     broken.entry((file, contract.directive)).or_insert(format!("{what} is on the heap: {clause}"));
                 }
@@ -233,13 +237,27 @@ impl<'a> Report<'a> {
         let mut methods = Vec::new();
         let mut values = Vec::new();
         let forwards = |span: Span| matches!(&escapes.destination, Some(Destination { site: Site::Call(at), .. }) if *at == span);
+        let placed = |storage: Storage| escapes.placements.contains_key(&storage);
         visit_exprs_mut(&mut body, &mut |expr| {
             let span = expr.span;
             let always = |what: &str| Some((span, what.to_string()));
+            // What an operation builds, unless it is on the local stack, with why it is not.
+            let built = |what: &str| {
+                if placed(Storage::Built(span)) {
+                    return None;
+                }
+                let sym = Sym::Built(span);
+                let message = match escapes.reasons.contains_key(&sym) {
+                    true => format!("{what}: {}", self.clause(function, &sym, file, 0)),
+                    false => what.to_string(),
+                };
+                Some((span, message))
+            };
             let site = match &expr.kind {
                 IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures }
                     if !captures.is_empty()
                         && !escapes.stack_envs.contains(&span)
+                        && !placed(Storage::Env(span))
                         && !self.threads.contains(&(file.clone(), span)) =>
                 {
                     let message = format!(
@@ -251,25 +269,29 @@ impl<'a> Report<'a> {
                 IrExprKind::Intrinsic { op: Intrinsic::ArrayLiteral, args }
                     if !args.is_empty()
                         && matches!(&expr.ty, Type::Array(elem) if !matches!(**elem, Type::Unit))
-                        && !escapes.stack_arrays.contains(&span) =>
+                        && !escapes.stack_arrays.contains(&span)
+                        && !placed(Storage::Backing(span)) =>
                 {
                     let message = format!("the array literal is on the heap: {}", self.clause(function, &Sym::Backing(span), file, 0));
                     Some((span, message))
                 }
                 IrExprKind::Method { item, type_args, .. } if self.value_receivers.contains(&key(item, type_args)) => {
                     methods.push((span, callable(item)));
-                    values.extend(self.destination(&key(item, type_args)).map(|name| (span, name)));
+                    values.extend(self.builds_result(&key(item, type_args)).map(|(name, ..)| (span, name)));
                     None
                 }
                 IrExprKind::FuncRef { item, type_args } | IrExprKind::Method { item, type_args, .. } => {
-                    values.extend(self.destination(&key(item, type_args)).map(|name| (span, name)));
+                    values.extend(self.builds_result(&key(item, type_args)).map(|(name, ..)| (span, name)));
                     None
                 }
                 IrExprKind::Call { callee, .. } => {
                     called.insert(callee.span);
-                    let built = callee_key(callee).and_then(|key| self.destination(&key));
-                    match built {
-                        Some(name) if !escapes.stack_results.contains(&span) && !forwards(span) => {
+                    let result = callee_key(callee).and_then(|key| self.builds_result(&key));
+                    match result {
+                        Some((name, destination, local))
+                            if (destination && !escapes.stack_results.contains(&span) && !forwards(span))
+                                || (local && !placed(Storage::Result(span))) =>
+                        {
                             let clause = self.clause(function, &Sym::Result(span), file, 0);
                             Some((span, format!("the result of {name} is on the heap: {clause}")))
                         }
@@ -277,26 +299,26 @@ impl<'a> Report<'a> {
                     }
                 }
                 IrExprKind::Binary { op: BinaryOp::Add, lhs, .. } if is_string(&lhs.ty) => {
-                    always("string concatenation allocates the result")
+                    built("string concatenation allocates the result")
                 }
                 IrExprKind::Assign { op: AssignOp::Add, target, .. } if is_string(&target.ty) => {
-                    always("string concatenation allocates the result")
+                    built("string concatenation allocates the result")
                 }
                 IrExprKind::Convert(operand) if is_string(&expr.ty) && !matches!(&operand.ty, Type::Primitive(name) if name == "bool") => {
-                    always("conversion to `string` allocates the text")
+                    built("conversion to `string` allocates the text")
                 }
                 IrExprKind::Intrinsic { op, .. } => match op {
                     Intrinsic::Spawn => always("`thread` copies the call's function and arguments to the heap"),
-                    Intrinsic::ArrayPush => always("`push` allocates when the array grows"),
-                    Intrinsic::ArrayReserve => always("`reserve` allocates when the array grows"),
-                    Intrinsic::ArrayCopy => always("`copy` allocates the new array"),
-                    Intrinsic::ArrayUtf8 => always("`utf8` allocates the string"),
+                    Intrinsic::ArrayPush => built("`push` allocates when the array grows"),
+                    Intrinsic::ArrayReserve => built("`reserve` allocates when the array grows"),
+                    Intrinsic::ArrayCopy => built("`copy` allocates the new array"),
+                    Intrinsic::ArrayUtf8 => built("`utf8` allocates the string"),
                     Intrinsic::ToCString => always("`CString(s)` allocates the C string"),
                     Intrinsic::FromCString => always("`string(c)` allocates the string"),
-                    Intrinsic::CopyBytes => always("`copyBytes` allocates the array"),
-                    Intrinsic::FormatTake => always("conversion to `string` allocates the text"),
+                    Intrinsic::CopyBytes => built("`copyBytes` allocates the array"),
+                    Intrinsic::FormatTake => built("conversion to `string` allocates the text"),
                     Intrinsic::FormatRadix(_) | Intrinsic::FormatFixed { .. } | Intrinsic::Pad { .. } => {
-                        always("formatting allocates the text")
+                        built("formatting allocates the text")
                     }
                     _ => None,
                 },
@@ -317,10 +339,12 @@ impl<'a> Report<'a> {
         sites
     }
 
-    /// The name of the function `key` if it builds its result in a destination its caller provides.
-    fn destination(&self, key: &str) -> Option<String> {
+    /// The name of the function `key` if it builds what it returns where its caller asks: whether
+    /// in a destination the caller provides, and whether on the local stack when the caller passes `%local`.
+    fn builds_result(&self, key: &str) -> Option<(String, bool, bool)> {
         let function = self.functions.get(key)?;
-        function.escapes.destination.as_ref().map(|_| callable(&function.item))
+        let (destination, local) = (function.escapes.destination.is_some(), function.escapes.local_results);
+        (destination || local).then(|| (callable(&function.item), destination, local))
     }
 
     /// Why `sym` of `function` escapes, as a clause naming it: the reason found, and the
@@ -348,7 +372,7 @@ impl<'a> Report<'a> {
                 Sym::Upvalue(name) => format!("what {} points to", local(name)),
                 _ => "it".to_string(),
             },
-            Sym::Env(_) | Sym::Backing(_) | Sym::Result(_) => "it".to_string(),
+            Sym::Env(_) | Sym::Backing(_) | Sym::Built(_) | Sym::Result(_) => "it".to_string(),
         };
         format!("{subject} {}", self.predicate(function, reason, file, depth))
     }
@@ -365,7 +389,6 @@ impl<'a> Report<'a> {
             Why::Stored(Store::Global) => format!("is stored in a module-level variable{at}"),
             Why::Stored(Store::Element) => format!("is stored in an array element{at}"),
             Why::Stored(Store::Appended) => format!("is appended to an array{at}"),
-            Why::Stored(Store::Copied) => format!("is copied into a new array{at}"),
             Why::Stored(Store::Captured(name)) => format!("is stored in the captured variable {}{at}", local(name)),
             Why::Unknown => format!("is passed to a function value{at}, which may keep it"),
             Why::Thread => format!("is used by the thread started{at}"),
@@ -428,6 +451,11 @@ impl<'a> Report<'a> {
             Why::Outlives(holder) => {
                 format!("can be reached from {}, which is declared outside the loop that makes it", local(holder))
             }
+            Why::Pass(at) => format!("is made in a pass of the loop at {} and outlives it", locate(*at)),
+            Why::Reset(at) => format!(
+                "outlives a pass of the loop at {}, which frees the local stack storage its passes make",
+                locate(*at)
+            ),
         }
     }
 

@@ -3,7 +3,14 @@
 //! Every local — parameters included — lives in an `alloca` in the entry block, which
 //! an optimizing build promotes to registers, unless its address is taken: such a
 //! local may outlive its frame (per the escape analysis in `cooper-ir`), so it is allocated on
-//! the heap where it is bound.
+//! the heap where it is bound, or on the thread's local stack when the analysis places it there.
+//!
+//! The local stack (the runtime's `sched.c`) is bump-allocated through its header, which a function
+//! finds from its frame address. A function with a region takes a mark (the header's `top`) on entry
+//! and stores it back before it returns, unless its caller passed a nonzero `%local`, asking for what
+//! the function returns to be left there; a loop that frees its passes' storage does the same around
+//! each pass.
+//!
 //! Structs and tuples are first-class aggregate values; a *place* (a variable, a field
 //! of a place, or a dereference) is addressed by pointer, so fields can be assigned
 //! and addressed. Control flow becomes explicit basic blocks. Integer arithmetic is
@@ -30,7 +37,7 @@ use cooper_frontend::diag::Span;
 use cooper_frontend::types::Type;
 use cooper_ir::{
     Access, Binder, Decision, Function, Intrinsic, IrExpr, IrExprKind, IrStmt, IrStmtKind,
-    MatchBinding, Site, Test,
+    MatchBinding, Placement, Site, Storage, Test,
 };
 
 use crate::layout::{Scalar, ARRAY, FUNC_VALUE, STRING};
@@ -43,14 +50,14 @@ mod operators;
 
 const PANIC_DECL: &str = "declare void @cooper_panic(ptr) noreturn";
 const ALLOC_DECL: &str = "declare ptr @cooper_alloc(i64, ptr)";
-const CONCAT_DECL: &str = "declare void @cooper_string_concat(ptr, i64, ptr, i64, ptr)";
+const CONCAT_DECL: &str = "declare void @cooper_string_concat(ptr, i64, ptr, i64, ptr, i32)";
 const STRING_EQ_DECL: &str = "declare i32 @cooper_string_eq(ptr, i64, ptr, i64)";
-const GROW_DECL: &str = "declare ptr @cooper_array_grow(ptr, i64, i64, i64, ptr)";
-const FORMAT_INT_DECL: &str = "declare void @cooper_format_int(i64, i32, ptr)";
+const GROW_DECL: &str = "declare ptr @cooper_array_grow(ptr, i64, i64, i64, ptr, i32)";
+const FORMAT_INT_DECL: &str = "declare void @cooper_format_int(i64, i32, ptr, i32)";
 const TO_CSTRING_DECL: &str = "declare ptr @cooper_to_cstring(ptr, i64)";
 const FROM_CSTRING_DECL: &str = "declare void @cooper_from_cstring(ptr, ptr)";
-const COPY_BYTES_DECL: &str = "declare ptr @cooper_copy_bytes(ptr, i64)";
-const FORMAT_FLOAT_DECL: &str = "declare void @cooper_format_float(double, i32, ptr)";
+const COPY_BYTES_DECL: &str = "declare ptr @cooper_copy_bytes(ptr, i64, i32)";
+const FORMAT_FLOAT_DECL: &str = "declare void @cooper_format_float(double, i32, ptr, i32)";
 
 /// Emit `function` as an LLVM function definition.
 pub(crate) fn emit(module: &mut Module, function: &Function) -> Result<String, CodegenError> {
@@ -69,6 +76,11 @@ pub(crate) fn emit(module: &mut Module, function: &Function) -> Result<String, C
         stack_arrays: HashSet::new(),
         stack_results: function.escapes.stack_results.clone(),
         destination: function.escapes.destination.as_ref().map(|d| d.site.clone()),
+        placements: function.escapes.placements.clone(),
+        resets: function.escapes.resets.clone(),
+        local_results: function.escapes.local_results,
+        local_header: None,
+        region: None,
     };
     emitter.heap = function.escapes.heap_locals.clone();
     emitter.stack_envs = function.escapes.stack_envs.clone();
@@ -77,6 +89,14 @@ pub(crate) fn emit(module: &mut Module, function: &Function) -> Result<String, C
     let mut params = Vec::new();
     if emitter.destination.is_some() {
         params.push("ptr %dest".to_string());
+    }
+    if emitter.local_results {
+        params.push("i32 %local".to_string());
+    }
+    if function.escapes.region {
+        let header = emitter.local_header();
+        writeln!(emitter.allocas, "  %local.mark = load ptr, ptr {header}").expect("writing to a String cannot fail");
+        emitter.region = Some("%local.mark".to_string());
     }
     if let Some(env) = &function.env {
         // A lifted literal takes the function-value environment: a pointer to each
@@ -117,7 +137,12 @@ pub(crate) fn emit(module: &mut Module, function: &Function) -> Result<String, C
     if !emitter.terminated {
         // A unit function may fall off its end; a valued one cannot, as the checker
         // requires a return on every path.
-        emitter.terminate(if ret == "void" { "ret void" } else { "unreachable" });
+        if ret == "void" {
+            emitter.leave_region();
+            emitter.terminate("ret void");
+        } else {
+            emitter.terminate("unreachable");
+        }
     }
     let linkage = if function.env.is_some() { "private " } else { "" };
     Ok(format!(
@@ -186,6 +211,16 @@ struct Emitter<'m, 'p> {
     stack_results: HashSet<Span>,
     /// What this function builds in the destination its caller passes as `%dest`, if it takes one.
     destination: Option<Site>,
+    /// The storage on the local stack, or on it when the caller passes `%local`.
+    placements: HashMap<Storage, Placement>,
+    /// The loops (by span) that free what each pass put on the local stack.
+    resets: HashSet<Span>,
+    /// Whether the function takes `%local`.
+    local_results: bool,
+    /// The local stack's header, once computed in the entry block.
+    local_header: Option<String>,
+    /// The mark taken on entry, if the function frees what it put on the local stack when it returns.
+    region: Option<String>,
 }
 
 impl Emitter<'_, '_> {
@@ -283,15 +318,18 @@ impl Emitter<'_, '_> {
     }
 
     /// Fresh storage for a value of type `ty`, for the local `name` if it has one: on
-    /// the heap when that local's address is taken, in the frame otherwise.
+    /// the heap when that local's address is taken, on the local stack when placed there,
+    /// in the frame otherwise.
     fn slot(&mut self, name: Option<&str>, ty: &Type, span: Span) -> Result<Place, CodegenError> {
         let llvm = self.value_type(ty, span)?;
-        let local = !name.is_some_and(|n| self.heap.contains(n));
+        let storage = name.map(|n| Storage::Local(n.to_string()));
+        let local = !name.is_some_and(|n| self.heap.contains(n))
+            && !storage.as_ref().is_some_and(|s| self.placements.contains_key(s));
         let ptr = match &llvm {
             None => String::new(),
             Some(llvm) if !local => {
                 let desc = self.module.type_descriptor(ty);
-                self.heap_alloc(llvm, desc.as_deref())
+                self.allocate(storage, llvm, desc.as_deref())
             }
             Some(llvm) => {
                 let ptr = self.fresh("%v");

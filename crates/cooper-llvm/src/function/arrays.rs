@@ -16,8 +16,9 @@ impl Emitter<'_, '_> {
         let (a, a_len) = self.string_parts(left);
         let (b, b_len) = self.string_parts(right);
         let out = self.slot(None, &Type::Primitive("string".to_string()), span)?;
+        let local = self.local_flag(Storage::Built(span));
         self.inst(&format!(
-            "call void @cooper_string_concat(ptr {a}, i64 {a_len}, ptr {b}, i64 {b_len}, ptr {})",
+            "call void @cooper_string_concat(ptr {a}, i64 {a_len}, ptr {b}, i64 {b_len}, ptr {}, i32 {local})",
             out.ptr
         ));
         Ok(self.load(&out).expect("a string has a value"))
@@ -264,7 +265,8 @@ impl Emitter<'_, '_> {
                 self.module.declare(COPY_BYTES_DECL);
                 let valid = self.assign(&format!("call i32 @cooper_utf8_valid(ptr {data}, i64 {length})"));
                 let valid = self.assign(&format!("icmp ne i32 {valid}, 0"));
-                let copy = self.assign(&format!("call ptr @cooper_copy_bytes(ptr {data}, i64 {length})"));
+                let local = self.local_flag(Storage::Built(span));
+                let copy = self.assign(&format!("call ptr @cooper_copy_bytes(ptr {data}, i64 {length}, i32 {local})"));
                 let fields = vec![
                     Some(Value { ty: "ptr".to_string(), operand: copy }),
                     Some(Value { ty: "i64".to_string(), operand: length }),
@@ -310,10 +312,10 @@ impl Emitter<'_, '_> {
         // storage moves, so that pushing into spare capacity writes only the length.
         let header = Place { ptr: self.access_ptr(&place, "@cooper.sink"), nullable: false, ..place };
         if op == Intrinsic::ArrayPush {
-            self.push(&header, &data, &length, &capacity, &llvm, elem, arg.as_ref());
+            self.push(&header, &data, &length, &capacity, &llvm, elem, arg.as_ref(), span);
         } else {
             let count = arg.as_ref().expect("a count has a value");
-            self.reserve(&header, &data, &length, &capacity, &llvm, elem, &count.operand);
+            self.reserve(&header, &data, &length, &capacity, &llvm, elem, &count.operand, span);
         }
         Ok(arg.filter(|_| op == Intrinsic::ArrayPush))
     }
@@ -354,8 +356,9 @@ impl Emitter<'_, '_> {
                 let negative = self.assign(&format!("icmp slt i64 {}, 0", count.operand));
                 self.panic_if(&negative, "negative byte count", span);
                 self.module.declare(COPY_BYTES_DECL);
+                let local = self.local_flag(Storage::Built(span));
                 let data = self.assign(&format!(
-                    "call ptr @cooper_copy_bytes(ptr {}, i64 {})",
+                    "call ptr @cooper_copy_bytes(ptr {}, i64 {}, i32 {local})",
                     arg.operand, count.operand
                 ));
                 let word = |operand: &str| Some(Value {
@@ -389,7 +392,11 @@ impl Emitter<'_, '_> {
             Some(llvm) => {
                 let shape = format!("[{count} x {llvm}]");
                 let desc = self.module.type_descriptor(elem);
-                let storage = if self.stack_arrays.contains(&span) { self.stack_alloc(&shape) } else { self.heap_alloc(&shape, desc.as_deref()) };
+                let storage = if self.stack_arrays.contains(&span) {
+                    self.stack_alloc(&shape)
+                } else {
+                    self.allocate(Some(Storage::Backing(span)), &shape, desc.as_deref())
+                };
                 for (index, value) in values.iter().enumerate() {
                     let value = value.as_ref().expect("an element has a value");
                     let slot = self.assign(&format!("getelementptr {llvm}, ptr {storage}, i64 {index}"));
@@ -484,7 +491,7 @@ impl Emitter<'_, '_> {
         let data = self.assign(&format!("extractvalue {ARRAY} {a}, 0"));
         let length = self.assign(&format!("extractvalue {ARRAY} {a}, 1"));
         let storage = match self.value_type(elem, span)? {
-            Some(llvm) => self.grown(&data, &length, &length, &llvm, elem),
+            Some(llvm) => self.grown(&data, &length, &length, &llvm, elem, span),
             None => data,
         };
         Ok(self.array_value(storage, length.clone(), length))
@@ -495,7 +502,7 @@ impl Emitter<'_, '_> {
     /// capacity for the larger of `length + n` and twice the current capacity. A negative
     /// `n` reserves nothing.
     #[allow(clippy::too_many_arguments)]
-    fn reserve(&mut self, header: &Place, data: &str, length: &str, capacity: &str, llvm: &str, elem: &Type, count: &str) {
+    fn reserve(&mut self, header: &Place, data: &str, length: &str, capacity: &str, llvm: &str, elem: &Type, count: &str, span: Span) {
         let negative = self.assign(&format!("icmp slt i64 {count}, 0"));
         let wanted = self.assign(&format!("select i1 {negative}, i64 0, i64 {count}"));
         let nothing = self.assign(&format!("icmp eq i64 {wanted}, 0"));
@@ -512,7 +519,7 @@ impl Emitter<'_, '_> {
         let doubled = self.assign(&format!("shl i64 {capacity}, 1"));
         let more = self.assign(&format!("icmp ugt i64 {needed}, {doubled}"));
         let grown_capacity = self.assign(&format!("select i1 {more}, i64 {needed}, i64 {doubled}"));
-        let grown = self.grown(data, length, &grown_capacity, llvm, elem);
+        let grown = self.grown(data, length, &grown_capacity, llvm, elem, span);
         self.rehome(header, &grown, &grown_capacity);
         self.start_block(&ready);
     }
@@ -545,13 +552,14 @@ impl Emitter<'_, '_> {
     }
 
     /// Fresh storage for `capacity` elements of LLVM type `llvm`, holding a copy of the
-    /// `length` elements at `data`.
-    fn grown(&mut self, data: &str, length: &str, capacity: &str, llvm: &str, elem: &Type) -> String {
+    /// `length` elements at `data`, built by the operation at `span`.
+    fn grown(&mut self, data: &str, length: &str, capacity: &str, llvm: &str, elem: &Type, span: Span) -> String {
         self.module.declare(GROW_DECL);
         let size = self.size_of(llvm);
         let desc = self.module.type_descriptor(elem);
+        let local = self.local_flag(Storage::Built(span));
         self.assign(&format!(
-            "call ptr @cooper_array_grow(ptr {data}, i64 {length}, i64 {capacity}, i64 {size}, ptr {})",
+            "call ptr @cooper_array_grow(ptr {data}, i64 {length}, i64 {capacity}, i64 {size}, ptr {}, i32 {local})",
             desc.as_deref().unwrap_or("null")
         ))
     }
@@ -569,7 +577,7 @@ impl Emitter<'_, '_> {
     /// `value` appended. Spare capacity the array owns is written in place; otherwise the array
     /// first moves to a copy of its elements in fresh storage of twice the length (at least four).
     #[allow(clippy::too_many_arguments)]
-    fn push(&mut self, header: &Place, data: &str, length: &str, capacity: &str, llvm: &str, elem: &Type, value: Option<&Value>) {
+    fn push(&mut self, header: &Place, data: &str, length: &str, capacity: &str, llvm: &str, elem: &Type, value: Option<&Value>, span: Span) {
         let grow = self.fresh("grow");
         let ready = self.fresh("ready");
         let fits = self.assign(&format!("icmp ult i64 {length}, {capacity}"));
@@ -578,7 +586,7 @@ impl Emitter<'_, '_> {
         let empty = self.assign(&format!("icmp eq i64 {length}, 0"));
         let doubled = self.assign(&format!("shl i64 {length}, 1"));
         let grown_capacity = self.assign(&format!("select i1 {empty}, i64 4, i64 {doubled}"));
-        let grown = self.grown(data, length, &grown_capacity, llvm, elem);
+        let grown = self.grown(data, length, &grown_capacity, llvm, elem, span);
         self.rehome(header, &grown, &grown_capacity);
         let grown_slot = self.assign(&format!("getelementptr {llvm}, ptr {grown}, i64 {length}"));
         let grown_from = self.current.clone();
@@ -605,6 +613,118 @@ impl Emitter<'_, '_> {
         let ptr = self.fresh("%s");
         writeln!(self.allocas, "  {ptr} = alloca {llvm}").expect("writing to a String cannot fail");
         ptr
+    }
+
+    /// Storage for one value of LLVM type `llvm` of the allocation `storage`, where the escape analysis
+    /// places it: on the heap, on the local stack, or on the local stack only when the caller passed
+    /// `%local`. `desc` is as for [`heap_alloc`](Self::heap_alloc).
+    pub(super) fn allocate(&mut self, storage: Option<Storage>, llvm: &str, desc: Option<&str>) -> String {
+        match storage.and_then(|s| self.placements.get(&s).copied()) {
+            None => self.heap_alloc(llvm, desc),
+            Some(Placement::Local) => self.local_alloc(llvm, desc),
+            Some(Placement::Result) => {
+                let given = self.assign("icmp ne i32 %local, 0");
+                let [on_stack, on_heap, join] = ["onlocal", "onheap", "allocated"].map(|label| self.fresh(label));
+                self.terminate(&format!("br i1 {given}, label %{on_stack}, label %{on_heap}"));
+                self.start_block(&on_stack);
+                let local = self.local_alloc(llvm, desc);
+                let from_local = self.current.clone();
+                self.terminate(&format!("br label %{join}"));
+                self.start_block(&on_heap);
+                let heap = self.heap_alloc(llvm, desc);
+                let from_heap = self.current.clone();
+                self.start_block(&join);
+                self.assign(&format!("phi ptr [ {local}, %{from_local} ], [ {heap}, %{from_heap} ]"))
+            }
+        }
+    }
+
+    /// The `local` argument of a runtime function that builds the storage `storage`: whether it goes on
+    /// the local stack.
+    pub(super) fn local_flag(&self, storage: Storage) -> &'static str {
+        match self.placements.get(&storage) {
+            None => "0",
+            Some(Placement::Local) => "1",
+            Some(Placement::Result) => "%local",
+        }
+    }
+
+    /// The running thread's local stack header (see `LocalStack` in `sched.c`): its reservation is aligned
+    /// to its size, `cooper_stack_mask + 1`, and the header is the top 16 bytes of it.
+    pub(super) fn local_header(&mut self) -> String {
+        if let Some(header) = &self.local_header {
+            return header.clone();
+        }
+        self.module.declare("@cooper_stack_mask = external global i64");
+        self.module.declare("declare ptr @llvm.frameaddress.p0(i32)");
+        self.allocas.push_str(
+            "  %local.frame = call ptr @llvm.frameaddress.p0(i32 0)
+               %local.address = ptrtoint ptr %local.frame to i64
+               %local.mask = load i64, ptr @cooper_stack_mask
+               %local.end = or i64 %local.address, %local.mask
+               %local.at = sub i64 %local.end, 15
+               %local.header = inttoptr i64 %local.at to ptr
+",
+        );
+        self.local_header = Some("%local.header".to_string());
+        "%local.header".to_string()
+    }
+
+    /// Storage on the local stack for one value of LLVM type `llvm`, zeroed if it can hold pointers (`desc`
+    /// is set), bumped from the header's `top` while it fits below its `limit`.
+    fn local_alloc(&mut self, llvm: &str, desc: Option<&str>) -> String {
+        let header = self.local_header();
+        let size = self.size_of(llvm);
+        let padded = self.assign(&format!("add i64 {size}, 15"));
+        let rounded = self.assign(&format!("and i64 {padded}, -16"));
+        let top = self.assign(&format!("load ptr, ptr {header}"));
+        let limit_at = self.assign(&format!("getelementptr i8, ptr {header}, i64 8"));
+        let limit = self.assign(&format!("load ptr, ptr {limit_at}"));
+        let [top_int, limit_int] = [&top, &limit].map(|p| self.assign(&format!("ptrtoint ptr {p} to i64")));
+        let room = self.assign(&format!("sub i64 {limit_int}, {top_int}"));
+        let fits = self.assign(&format!("icmp ule i64 {rounded}, {room}"));
+        let [bump, slow, join] = ["bump", "localslow", "localed"].map(|label| self.fresh(label));
+        self.terminate(&format!("br i1 {fits}, label %{bump}, label %{slow}"));
+        self.start_block(&bump);
+        let next = self.assign(&format!("getelementptr i8, ptr {top}, i64 {rounded}"));
+        self.inst(&format!("store ptr {next}, ptr {header}"));
+        if desc.is_some() {
+            self.module.declare("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)");
+            self.inst(&format!("call void @llvm.memset.p0.i64(ptr {top}, i8 0, i64 {size}, i1 false)"));
+        }
+        let from_bump = self.current.clone();
+        self.terminate(&format!("br label %{join}"));
+        self.start_block(&slow);
+        self.module.declare("declare ptr @cooper_local_alloc(i64, ptr)");
+        let slow_ptr = self.assign(&format!("call ptr @cooper_local_alloc(i64 {size}, ptr {})", desc.unwrap_or("null")));
+        let from_slow = self.current.clone();
+        self.start_block(&join);
+        self.assign(&format!("phi ptr [ {top}, %{from_bump} ], [ {slow_ptr}, %{from_slow} ]"))
+    }
+
+    /// The local stack's `top`, as a mark to free what is allocated after it.
+    pub(super) fn local_mark(&mut self) -> String {
+        let header = self.local_header();
+        self.assign(&format!("load ptr, ptr {header}"))
+    }
+
+    /// Free what was allocated on the local stack since `mark`.
+    pub(super) fn local_release(&mut self, mark: &str) {
+        let header = self.local_header();
+        self.inst(&format!("store ptr {mark}, ptr {header}"));
+    }
+
+    /// Before a return: free what the function put on the local stack, unless its caller passed `%local`.
+    pub(super) fn leave_region(&mut self) {
+        let Some(mark) = self.region.clone() else { return };
+        let mark = if self.local_results {
+            let top = self.local_mark();
+            let given = self.assign("icmp ne i32 %local, 0");
+            self.assign(&format!("select i1 {given}, ptr {top}, ptr {mark}"))
+        } else {
+            mark
+        };
+        self.local_release(&mark);
     }
 
     /// A zeroed heap allocation for one value of LLVM type `llvm`.

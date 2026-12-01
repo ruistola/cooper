@@ -154,16 +154,22 @@ before every return) to keep the guarantee.
 
 ## Stacks
 
-Every thread has a stack of its own: 8 MiB of reserved address space with a guard page at the low end, which
-the operating system commits a page at a time as the thread uses it. A thread therefore costs only the pages it
-touches (one page, 4 KiB on Linux or 16 KiB on Apple silicon, for a shallow one), and one that recurses deeply
-has the room an OS thread would. Stacks do not move or grow. `COOPER_STACK_KIB` sets the reservation.
+Every thread has a stack of its own: 8 MiB of reserved address space, which the operating system commits a page at
+a time as the thread uses it. A thread therefore costs only the pages it touches (one page, 4 KiB on Linux or 16 KiB
+on Apple silicon, for a shallow one), and one that recurses deeply has the room an OS thread would. Stacks do not
+move or grow. `COOPER_STACK_KIB` sets the reservation, rounded up to a power of two.
+
+The stack grows down from the top of the reservation. The thread's local stack, where the compiler puts storage
+that dies with a call or a loop pass but cannot be in a frame ([Memory](./memory-and-object-model.md#storage)), grows
+up from the bottom, with a guard page between them. It starts with 64 KiB and grows as needed, but leaves the stack
+at least half the room below the frame that grows it; past that, the storage goes to the heap. A finished thread
+gives the room back to the stack.
 
 A thread that overflows its stack reaches the guard page, and the program stops with
 `panic: stack overflow in thread N`. Large frames are probed a page at a time so they cannot step over the guard.
 The runtime runs on the thread's stack too (an allocation, the collector's work it does, and the mark work of a
 thread stopped for the collector), so a thread close to its limit may overflow there; it is reported the same way.
-Finished threads' stacks are kept for reuse (up to 4096), so starting a thread costs about 0.09 µs.
+Finished threads' stacks are kept for reuse (up to 4096), so starting a thread costs about 0.1 µs.
 
 ## Memory model
 

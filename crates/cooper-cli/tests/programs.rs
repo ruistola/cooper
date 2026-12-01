@@ -155,7 +155,9 @@ fn check_program(path: &Path, build_root: &Path, release: bool) -> Result<(), St
 /// as `function: store`. A barrier is a block named `shade...`, which reads the value it overwrites, or else
 /// `cooper_array_grow`, which applies the barrier for storing its result over an array's data pointer. A store
 /// into an object `cooper_alloc` returned in the same block, with no call since, needs none: it overwrites
-/// nothing, and an object allocated during marking is marked.
+/// nothing, and an object allocated during marking is marked. Nor does one into storage just allocated on the local
+/// stack (the `phi` that begins a block named `localed...`, or `allocated...` where it may be on the heap), or into
+/// the local stack's header, which is at the top of the thread's stack.
 ///
 /// A named type holds pointers if its definition mentions `ptr` or one that does, or if the module defines its
 /// collector descriptor (`@cooper.type.<name>`), as it does for every type whose pointer words its LLVM type does
@@ -218,6 +220,7 @@ fn unguarded_stores(ir: &str) -> Vec<String> {
             if line.contains("(ptr %dest") {
                 frame.insert("%dest".to_string());
             }
+            frame.insert("%local.header".to_string());
             continue;
         }
         let line = line.trim();
@@ -226,7 +229,8 @@ fn unguarded_stores(ir: &str) -> Vec<String> {
             if rhs.starts_with("alloca ") || base.is_some_and(|base| frame.contains(base)) {
                 frame.insert(name.to_string());
             }
-            if rhs.starts_with("call ptr @cooper_alloc(") || base.is_some_and(|base| fresh.contains(base)) {
+            let local_alloc = rhs.starts_with("phi ptr ") && (block.starts_with("localed") || block.starts_with("allocated"));
+            if rhs.starts_with("call ptr @cooper_alloc(") || local_alloc || base.is_some_and(|base| fresh.contains(base)) {
                 fresh.insert(name.to_string());
             }
             if block.starts_with("shade") && rhs.starts_with("load ") {

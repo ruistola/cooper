@@ -64,23 +64,25 @@ more than a tenth over its next goal.
 reason, one line per site, without building or running it:
 
 ```
-main.coop:6:5: `p` is on the heap: `&p` is returned at 7:5
-main.coop:11:5: `n` is on the heap: it is captured by the function literal at 12:12, which is returned at 12:5
-main.coop:15:5: `a` is on the heap: `&a` is passed to `remember` at 16:5, where `p` is stored in a module-level variable at 9:28
-main.coop:19:5: `push` allocates when the array grows
-main.coop:22:12: the result of `origin` is on the heap: it is stored in a module-level variable at 22:5
+main.coop:16:5: `a` is on the heap: `&a` is passed to `remember` at 17:5, where `p` is stored in a module-level variable at 9:28
+main.coop:23:12: the result of `origin` is on the heap: it is stored in a module-level variable at 23:5
+main.coop:26:29: conversion to `string` allocates the text: it is made in a pass of the loop at 26:5 and outlives it
+main.coop:28:5: `push` allocates when the array grows: it is stored in a module-level variable at 28:5
 ```
 
-A variable, a closure's environment, or an array literal's storage is on the heap when escape analysis finds it may
-outlive its frame. A variable that a function only returns, such as `p` in `func origin(): Point^ { p := Point{x: 0,
-y: 0}; return &p }`, is built in storage the caller provides, declared outside any loop and kept by nothing else, so
-it is reported at each call whose result the caller keeps past its own frame (as above), and at each use of the
-function as a value, since a call through a function value always puts the result on the heap. Elsewhere it stays
-in the caller's frame, and a function that returns such a call's result passes its caller's storage on. The reason is the first one the analysis found, followed through the variables, closures, and
-functions it reaches, into the standard library if that is where it is kept. Fixing that reason may reveal another.
-The other sites always allocate: growing an array (`push`, `reserve`), building a string (concatenation, conversion
-to `string`, formatting), `copy`, the C string conversions, binding a method to a value receiver (which copies
-the receiver), and `thread` (which copies the call's function and arguments).
+A variable, a closure's environment, an array literal's storage, and what an operation builds (an array's grown
+storage or `copy`, a string from concatenation, conversion, or formatting) are on the heap when escape analysis
+finds they may outlive the frame that makes them. Otherwise they are in the frame or, when their size is known only
+at run time, on the thread's local stack ([Memory](./memory-and-object-model.md#storage)), and not reported. What a
+function returns, such as `p` in `func origin(): Point^ { p := Point{x: 0, y: 0}; return &p }` or a string it
+builds, goes where its caller asks, so it is reported at each call whose result the caller keeps past its own frame
+(as above), and at each use of the function as a value, since a call through a function value always puts the
+result on the heap. Storage made in a loop pass that outlives the pass is on the heap, except an array that the
+loop grows, if the loop makes nothing it needs only for a pass. The reason is the first one the analysis found,
+followed through the variables, closures, and functions it reaches, into the standard library if that is where it
+is kept. Fixing that reason may reveal another. The other sites always allocate: the C string conversions, binding a
+method to a value receiver (which copies the receiver), and `thread` (which copies the call's function and
+arguments).
 
 The report covers the code `main` reaches, in the program's own files. Calls into the standard library show only
 as reasons, so the allocations inside a library function that allocates do not appear.
@@ -91,14 +93,15 @@ Two directives turn what the allocation report shows into assertions the compile
 `cooper test`, and `cooper check` reject a program that breaks one, giving the report's reason. This program
 
 ```
-func grow(xs: i32[]) { xs.push(0) }
+func grow(xs: i32[]^) { xs.push(0) }
 
 #noalloc
-func refill(xs: i32[]) { grow(xs) }
+func refill(xs: i32[]^) { grow(xs) }
 ```
 
-is rejected at the directive (3:1) with "`refill` allocates: it calls `grow` (4:26), where `push` allocates when
-the array grows (1:24)".
+is rejected at the directive (3:1) with "`refill` allocates: it calls `grow` (4:27), where `push` allocates when
+the array grows: it is stored through a pointer at 1:25 (1:25)". With `xs: i32[]`, `grow` would grow only its own
+copy of the array, on its local stack, and `refill` would not allocate.
 
 * `#local`, before the declaration of a local variable (`x := …` or `let x …`), asserts that the variable stays in
   its frame, and so does the allocation its initializer makes itself: a function literal's environment or an array
@@ -107,8 +110,9 @@ the array grows (1:24)".
   the heap. Every site the report lists counts, in the function and in everything it calls, the standard library
   included. A call of a function value counts too, since the compiler does not know what it calls; so does calling
   a local function literal through its variable. A generic function is checked in every instance the program
-  uses. A variable built in storage the caller provides counts at the call that puts it on the heap, not in the
-  function that returns it. A `#noalloc` function can still be stopped by a collection another thread starts.
+  uses. What a function returns counts at the call that puts it on the heap, not in the function that returns it.
+  Storage on the local stack does not count, though it goes to the heap when the local stack is out of room. A
+  `#noalloc` function can still be stopped by a collection another thread starts.
 
 Neither directive changes where anything is allocated: deleting one only removes the check. Both are checked in the
 program that `main` starts and in the test program, so a function that neither reaches is not checked.
@@ -119,7 +123,8 @@ program that `main` starts and in the test program, so a function that neither r
 `--release`, which compiles it with `clang -O2`), Go, and Java when a JDK is installed, reporting the best of three wall times and the peak
 resident memory. Every implementation prints the same output. The runtime is always optimized, so an unoptimized
 build pays only for its own code: 1.2x to 2x the time of `--release`, and 4.4x on `results`. With `--release`, Cooper
-takes 1.1x to 1.2x Go's time on the tree benchmarks, 2x on `strings`, 0.6x on `scattered`, and 0.8x on `results`. The unoptimized `scattered` is faster
+takes 1.1x to 1.2x Go's time on the tree benchmarks, 2x on `strings`, 0.6x on `scattered`, 0.8x on `results`, and
+1.1x on `variable_results`. The unoptimized `scattered` is faster
 than its `--release` build: its frames keep more stale pointers, so more survives each collection (108 to 151 MiB
 against 82 to 85 MiB at the end), the heap goal grows with it, and it collects 54 to 61 times instead of 84 or 85,
 with a peak heap of 290 to 310 MiB instead of 170 to 180 MiB.
@@ -130,13 +135,16 @@ Apple M5 with ten cores, Go 1.27, and Cooper with one processor per core:
 |---|---|---|---|
 | `binary_trees`: 33M short-lived 16-byte nodes, one 8 MB long-lived tree | 0.43 s, 23 MiB | 0.34 s, 22 MiB | 0.30 s, 28 MiB |
 | `live_heap`: 128 MB live tree, 50M short-lived allocations | 0.62 s, 265 MiB | 0.50 s, 263 MiB | 0.43 s, 276 MiB |
-| `strings`: building, joining, and splitting 1.2M small strings | 0.35 s, 10 MiB | 0.18 s, 8 MiB | 0.09 s, 10 MiB |
-| `scattered`: 3M-node random graph, 120M short-lived allocations | 2.07 s, 305 MiB | 2.55 s, 188 MiB | 4.17 s, 195 MiB |
-| `results`: 100M fresh `Vec3^` and 24M fresh `Token^` from constructors, each read and dropped by the caller | 0.80 s, 11 MiB | 0.18 s, 11 MiB | 0.22 s, 17 MiB |
+| `strings`: building, joining, and splitting 1.2M small strings | 0.33 s, 11 MiB | 0.17 s, 7 MiB | 0.09 s, 10 MiB |
+| `scattered`: 3M-node random graph, 120M short-lived allocations | 2.08 s, 297 MiB | 2.32 s, 184 MiB | 4.11 s, 185 MiB |
+| `results`: 100M fresh `Vec3^` and 24M fresh `Token^` from constructors, each read and dropped by the caller | 0.82 s, 11 MiB | 0.18 s, 11 MiB | 0.22 s, 17 MiB |
+| `variable_results`: 10M each of a grown array, a formatted string, and a closure returned and dropped by the caller | 0.89 s, 1 MiB | 0.61 s, 1 MiB | 0.55 s, 11 MiB |
 
 In `results` every constructor's result stays in its caller's frame, so nothing is allocated on the heap in the
 loops. Go keeps the `Vec3` results on its stack only by inlining the small constructors; its lexer's `next` is not
-inlined, so each token is allocated on the heap.
+inlined, so each token is allocated on the heap. In `variable_results` the results are on the caller's local stack,
+which each pass of its loop frees; Go allocates them on the heap. In `strings`, the strings stay on the heap, since
+a string appended to an array escapes whatever happens to the array.
 
 Marking works a span at a time, after Go's Green Tea collector ([Garbage Collector](./garbage-collector.md)). On
 `scattered`, where tracing jumps around memory, this makes marking 2.6x faster than scanning object by object. On
@@ -161,12 +169,12 @@ number of collections noticeably.
 | Measure | Cooper | Go |
 |---|---|---|
 | 5M switches between two threads | 0.11 s (22 ns each) | included below |
-| 1M short-lived threads, in bursts of 1000 | 0.09 s (0.09 µs each) | included below |
-| 100k threads alive at once, each holding a stack | 0.67 s, 1.65 GB | included below |
-| All three | 0.88 s | 0.51 s |
+| 1M short-lived threads, in bursts of 1000 | 0.10 s (0.1 µs each) | included below |
+| 100k threads alive at once, each holding a stack | 0.73 s, 1.65 GB | included below |
+| All three | 0.95 s | 0.51 s |
 
 The memory is the cost of the design: a stack is at least one page, 16 KiB on this machine, against Go's 2 KiB.
-Time is mostly the kernel zero-filling those pages. With one P per core (ten here) all three take 0.72 s.
+Time is mostly the kernel zero-filling those pages. With one P per core (ten here) all three take 0.78 s.
 
 The safe-point polls the collector needs (a load and a branch at every function entry and loop iteration) cost
 little where the work is in calls, and most in tight loops they keep LLVM from rewriting: `strings` with `--release` takes

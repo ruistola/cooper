@@ -55,8 +55,8 @@ twentieths of the way from the live bytes to the goal.
 - **Beginning.** With the world stopped, the collector turns on the write barrier (below), waits for any C store
   that may have missed it, scans the module-level variables precisely from a table of addresses and descriptors
   the compiler emits (`cooper_roots`), and the timers, and restarts the world.
-- **Stacks.** Every thread's stack is scanned once in a cycle, conservatively, word by word, and before the
-  thread runs Cooper code again: a thread stopped to begin marking scans its own stack as it resumes, a thread is
+- **Stacks.** Every thread's stack, with its local stack ([Concurrency](./concurrency.md#stacks)), is scanned once
+  in a cycle, conservatively, word by word, and before the thread runs Cooper code again: a thread stopped to begin marking scans its own stack as it resumes, a thread is
   scanned before the scheduler switches to it, and idle processors scan the threads that are waiting, and those in
   C, whose Cooper frames are above the stack pointer they recorded (C changes them only through
   `cooper_store_pointer`). A thread leaving C waits for a scan in progress. A suspended thread's registers are

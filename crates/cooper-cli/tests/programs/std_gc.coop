@@ -13,11 +13,15 @@ use {
     std.io,
 }
 
-# Allocates about `mib` MiB, none of which survives.
+# The last array `churn` made, which puts each one on the heap.
+let last: i64[]
+
+# Allocates about `mib` MiB on the heap, none of which survives but the last array.
 func churn(mib: i64) {
     for i in 0..mib * 1024 do {
         let xs: i64[]
         for j in 0..128 do xs.push(j)
+        last = xs
     }
 }
 

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit 1
 cargo build -q --release 2>/dev/null || cargo build -q
 COOPER=target/release/cooper; [ -x "$COOPER" ] || COOPER=target/debug/cooper
 mkdir -p /tmp/cooper-bench
-names="${*:-binary_trees live_heap strings results}"
+names="${*:-binary_trees live_heap strings results variable_results}"
 best() { # best of three wall times, and the peak resident set (MiB), of a command
   b=999999; rss=0
   for i in 1 2 3; do

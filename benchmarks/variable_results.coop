@@ -1,0 +1,31 @@
+# Functions that return storage whose size is known only at run time: an array of digits grown in a loop, a
+# formatted string, and a closure. The caller reads each and drops it, so all of it can stay on the local stack.
+use { std.io }
+
+func digits(n: i64): i64[] {
+    let out: i64[]
+    m := n
+    while m > 0 do {
+        out.push(m % 10)
+        m /= 10
+    }
+    return out
+}
+
+func label(i: i64): string {
+    return "item {i}"
+}
+
+func adder(k: i64): func(i64): i64 {
+    return func(x: i64): i64 { return x + k }
+}
+
+func main() {
+    total := 0
+    for i in 0..10000000 do {
+        for d in digits(i + 1000000) do total += d
+        total += label(i).length()
+        total += adder(i)(1)
+    }
+    io.println("{total}")
+}

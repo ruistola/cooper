@@ -24,6 +24,7 @@ impl Emitter<'_, '_> {
                     Some(expr) => self.expr(expr)?,
                     None => None,
                 };
+                self.leave_region();
                 match value {
                     Some(Value { ty, operand }) => self.terminate(&format!("ret {ty} {operand}")),
                     None => self.terminate("ret void"),
@@ -34,7 +35,7 @@ impl Emitter<'_, '_> {
                 body,
                 post_test,
                 until,
-            } => self.while_loop(cond, body, *post_test, *until)?,
+            } => self.while_loop(cond, body, *post_test, *until, stmt.span)?,
             IrStmtKind::ForRange {
                 var,
                 ty,
@@ -69,19 +70,35 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    /// The mark a loop at `span` frees its passes' local stack storage to, if it does (see
+    /// `cooper_ir::Escapes::resets`).
+    fn loop_mark(&mut self, span: Span) -> Option<String> {
+        self.resets.contains(&span).then(|| self.local_mark())
+    }
+
+    fn release_pass(&mut self, mark: Option<&String>) {
+        if let Some(mark) = mark {
+            self.local_release(mark);
+        }
+    }
+
     /// The four conditional loops. A pre-test loop checks before each pass; a post-test
     /// loop runs its body first. An `until` loop continues while its condition is false.
+    /// A pass's local stack storage is freed before the next test, which may bind what the pass uses.
     fn while_loop(
         &mut self,
         cond: &IrExpr,
         body: &[IrStmt],
         post_test: bool,
         until: bool,
+        span: Span,
     ) -> Result<(), CodegenError> {
         let test = self.fresh("cond");
         let pass = self.fresh("body");
         let exit = self.fresh("exit");
+        let mark = self.loop_mark(span);
         self.start_block(if post_test { &pass } else { &test });
+        self.release_pass(mark.as_ref());
         if !post_test {
             self.safe_point();
             self.branch_on(cond, until, &pass, &exit)?;
@@ -102,6 +119,7 @@ impl Emitter<'_, '_> {
             self.terminate(&format!("br label %{test}"));
         }
         self.start_block(&exit);
+        self.release_pass(mark.as_ref());
         Ok(())
     }
 
@@ -147,6 +165,7 @@ impl Emitter<'_, '_> {
         let pass = self.fresh("body");
         let step = self.fresh("step");
         let exit = self.fresh("exit");
+        let mark = self.loop_mark(span);
         self.scoped(|e| -> Result<(), CodegenError> {
             let counter = e.slot(None, ty, span)?;
             e.store(&counter, Some(&first));
@@ -160,6 +179,7 @@ impl Emitter<'_, '_> {
                 e.terminate(&format!("br i1 {more}, label %{pass}, label %{exit}"));
             }
             e.start_block(&pass);
+            e.release_pass(mark.as_ref());
             e.loops.push(Loop {
                 continue_to: step.clone(),
                 break_to: exit.clone(),
@@ -187,6 +207,7 @@ impl Emitter<'_, '_> {
             Ok(())
         })?;
         self.start_block(&exit);
+        self.release_pass(mark.as_ref());
         Ok(())
     }
 
@@ -393,11 +414,13 @@ impl Emitter<'_, '_> {
         let pass = self.fresh("body");
         let step = self.fresh("step");
         let exit = self.fresh("exit");
+        let mark = self.loop_mark(span);
         self.start_block(&head);
         let position = self.load(&counter).expect("a counter has a value");
         let more = self.assign(&format!("icmp ult i64 {}, {length}", position.operand));
         self.terminate(&format!("br i1 {more}, label %{pass}, label %{exit}"));
         self.start_block(&pass);
+        self.release_pass(mark.as_ref());
         self.scoped(|e| -> Result<(), CodegenError> {
             let element_ty = e.value_type(&elem.ty, span)?;
             let element = match &element_ty {
@@ -427,6 +450,7 @@ impl Emitter<'_, '_> {
         self.store(&counter, Some(&Value { ty: "i64".to_string(), operand: next }));
         self.terminate(&format!("br label %{head}"));
         self.start_block(&exit);
+        self.release_pass(mark.as_ref());
         Ok(())
     }
 
@@ -449,11 +473,13 @@ impl Emitter<'_, '_> {
         let pass = self.fresh("body");
         let step = self.fresh("step");
         let exit = self.fresh("exit");
+        let mark = self.loop_mark(span);
         self.start_block(&head);
         let position = self.load(&counter).expect("a counter has a value");
         let more = self.assign(&format!("icmp ult i64 {}, {length}", position.operand));
         self.terminate(&format!("br i1 {more}, label %{pass}, label %{exit}"));
         self.start_block(&pass);
+        self.release_pass(mark.as_ref());
         self.scoped(|e| -> Result<(), CodegenError> {
             e.module.declare("declare i32 @cooper_decode_rune(ptr, i64, i64, ptr)");
             let rune = e.assign(&format!(
@@ -481,6 +507,7 @@ impl Emitter<'_, '_> {
         self.store(&counter, Some(&Value { ty: "i64".to_string(), operand: next }));
         self.terminate(&format!("br label %{head}"));
         self.start_block(&exit);
+        self.release_pass(mark.as_ref());
         Ok(())
     }
 }

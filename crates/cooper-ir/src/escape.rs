@@ -10,7 +10,8 @@
 //! its arguments escape.
 //!
 //! Symbols: `Local(name)` is the storage of a variable, `Env(site)` a closure's environment,
-//! `Backing(site)` an array literal's elements, `Result(site)` the storage a call's callee
+//! `Backing(site)` an array literal's elements, `Built(site)` what an operation builds (an
+//! array's grown storage or copy, a string's text), `Result(site)` the storage a call's callee
 //! may make and return (holding whatever the callee may put in it from its arguments),
 //! `Param(i)` the value a function was passed,
 //! standing for whatever the caller passed, and in a lifted closure, `Upvalue(name)` the value
@@ -37,6 +38,14 @@
 //! null otherwise, when the function allocates it on the heap. A function whose
 //! result comes from such a call can pass its own destination on to it instead.
 //!
+//! Storage that does not escape but cannot be in the frame goes on the thread's local stack
+//! (see [`Placement`]): what an operation builds, and, when the caller passes `%local`, the
+//! rest of what the function returns. A loop that makes such storage for its passes frees it
+//! as each pass ends, so storage made in it that outlives a pass goes on the heap instead.
+//! Storage made in a loop that frees nothing may outlive its passes only if it is an array's
+//! grown storage that no other growth in the loop grows, on a variable the loop does not assign: each
+//! growth then doubles the capacity, so the loop leaves at most twice what the array keeps.
+//!
 //! Each escaping symbol keeps the first reason found for it, which the allocation report
 //! (`allocations.rs`) shows.
 
@@ -46,7 +55,9 @@ use cooper_frontend::diag::Span;
 use cooper_frontend::resolve::Callable;
 use cooper_frontend::types::{Type, TypeDefs};
 
-use crate::{rename, Access, Decision, Function, Intrinsic, IrExpr, IrExprKind, IrStmt, IrStmtKind};
+use cooper_frontend::ast::{AssignOp, BinaryOp};
+
+use crate::{is_string, rename, Access, Decision, Function, Intrinsic, IrExpr, IrExprKind, IrStmt, IrStmtKind};
 
 /// What the backend does with a function's allocations: the names of the variables that
 /// live on the heap, the closure environments and array literals (by their span) that
@@ -60,8 +71,44 @@ pub struct Escapes {
     pub stack_arrays: HashSet<Span>,
     pub stack_results: HashSet<Span>,
     pub destination: Option<Destination>,
+    /// The storage that is neither in the frame nor on the heap.
+    pub placements: HashMap<Storage, Placement>,
+    /// The loops (by span) that free what each pass put on the local stack as the pass ends.
+    pub resets: HashSet<Span>,
+    /// Whether the function frees what it put on the local stack when it returns, unless its
+    /// caller passed `%local`.
+    pub region: bool,
+    /// Whether the function takes `%local`: whether its caller lets the storage it returns
+    /// live in the caller's region of the local stack.
+    pub local_results: bool,
     pub(crate) declarations: HashMap<String, Span>,
     pub(crate) reasons: BTreeMap<Sym, Reason>,
+}
+
+/// Storage a function allocates, keyed as the analysis keys it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Storage {
+    Local(String),
+    Env(Span),
+    Backing(Span),
+    /// What the operation at this span builds: an array's grown storage or copy, or a
+    /// string's text.
+    Built(Span),
+    /// What the callee of the call at this span returns that it can build where its caller
+    /// asks (see [`Escapes::local_results`]).
+    Result(Span),
+}
+
+/// Where storage goes that is neither in the frame nor on the heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// On the thread's local stack, until the loop pass or the call that made it ends (see
+    /// [`Escapes::resets`] and [`Escapes::region`]).
+    Local,
+    /// Part of the function's result: on the local stack, in the caller's region, when the
+    /// caller passes `%local`, and on the heap otherwise. A call placed so passes its callee
+    /// this function's `%local`.
+    Result,
 }
 
 /// The storage, of type `ty`, a function builds its result in when its caller provides it.
@@ -88,6 +135,7 @@ pub(crate) enum Sym {
     Pointee(Box<Sym>),
     Env(Span),
     Backing(Span),
+    Built(Span),
     Result(Span),
 }
 
@@ -118,6 +166,11 @@ pub(crate) enum Why {
     Held(Sym),
     /// Held by this variable, declared outside the loop that makes the symbol.
     Outlives(String),
+    /// Made in the loop at this span, and returned or kept past its pass.
+    Pass(Span),
+    /// Kept past a pass of the loop at this span, which frees what its passes put on the
+    /// local stack.
+    Reset(Span),
 }
 
 /// Where a stored address goes.
@@ -127,7 +180,6 @@ pub(crate) enum Store {
     Global,
     Element,
     Appended,
-    Copied,
     Captured(String),
 }
 
@@ -144,6 +196,9 @@ struct Summary {
     /// The captured variables whose value, or what it points to, a closure's body lets escape.
     upvalue_escapes: BTreeSet<usize>,
     upvalue_pointee_escapes: BTreeSet<usize>,
+    /// Per parameter, whether the function may grow an array it reaches through it, which
+    /// moves the storage that the caller's copies of the array share.
+    grows: Vec<bool>,
 }
 
 pub(crate) fn key(item: &Callable, type_args: &[Type]) -> String {
@@ -185,14 +240,110 @@ pub(crate) fn analyze(functions: &mut [Function], defs: &TypeDefs) {
         }
     }
     let destinations = destinations(functions, &results);
+    let local = local_results(functions, &results);
     for (function, mut result) in functions.iter_mut().zip(results) {
-        let destination = destinations.get(&key(&function.item, &function.type_args)).cloned();
+        let key = key(&function.item, &function.type_args);
+        let destination = destinations.get(&key).cloned();
         if let Some(Destination { site: Site::Local(name), .. }) = &destination {
             result.escapes.heap_locals.remove(name);
             result.escapes.declarations.remove(name);
         }
         result.escapes.destination = destination;
+        result.escapes.local_results = local.contains(&key);
+        place(function, &mut result, &local);
         function.escapes = result.escapes;
+    }
+}
+
+/// The functions (by [`key`]) that take `%local`: those with storage to return that could be
+/// on the local stack, or a call whose result they return to a function that takes it.
+fn local_results(functions: &[Function], results: &[Result_]) -> HashSet<String> {
+    let mut found = HashSet::new();
+    loop {
+        let mut changed = false;
+        for (function, result) in functions.iter().zip(results) {
+            let key = key(&function.item, &function.type_args);
+            if function.env.is_some() || found.contains(&key) {
+                continue;
+            }
+            let returns = result.sites.iter().filter(|site| site.result).any(|site| match &site.callee {
+                None => true,
+                Some(callee) => found.contains(callee),
+            });
+            if returns {
+                found.insert(key);
+                changed = true;
+            }
+        }
+        if !changed {
+            return found;
+        }
+    }
+}
+
+/// Decide what goes on the local stack in `function`, and which of its loops free their
+/// passes' storage, given the functions that take `%local`.
+fn place(function: &Function, result: &mut Result_, local: &HashSet<String>) {
+    let Result_ { sites, loops, escapes, .. } = result;
+    let destination = match &escapes.destination {
+        Some(Destination { site: Site::Local(name), .. }) => Some(Sym::Local(name.clone())),
+        _ => None,
+    };
+    let mut active: Vec<&StackSite> = sites
+        .iter()
+        .filter(|site| !site.result || function.env.is_none())
+        .filter(|site| site.callee.as_ref().is_none_or(|callee| local.contains(callee)))
+        .filter(|site| Some(&site.sym) != destination.as_ref())
+        .collect();
+    let mut demoted: Vec<(Sym, Why)> = Vec::new();
+    // Only an array's growth may be made in a pass and outlive it: anything else would pile up.
+    active.retain(|site| {
+        let keep = site.growth || site.lifetime >= site.path.len();
+        if !keep {
+            demoted.push((site.sym.clone(), Why::Pass(loops[&site.path[..=site.lifetime]])));
+        }
+        keep
+    });
+    // A loop frees its passes' storage when some is needed only for a pass; what outlives a
+    // pass then cannot be on the local stack. Inner loops decide first.
+    let mut nested: Vec<(&Vec<u32>, Span)> = loops.iter().map(|(path, span)| (path, *span)).collect();
+    nested.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    for (path, span) in nested {
+        let depth = path.len();
+        let inside = |site: &StackSite| site.path.starts_with(path);
+        if !active.iter().any(|site| inside(site) && site.lifetime == depth) {
+            continue;
+        }
+        escapes.resets.insert(span);
+        active.retain(|site| {
+            let keep = !inside(site) || site.lifetime >= depth;
+            if !keep {
+                demoted.push((site.sym.clone(), Why::Reset(span)));
+            }
+            keep
+        });
+    }
+    for site in &active {
+        let placement = if site.result { Placement::Result } else { Placement::Local };
+        let storage = match &site.sym {
+            Sym::Local(name) => {
+                escapes.heap_locals.remove(name);
+                escapes.declarations.remove(name);
+                Storage::Local(name.clone())
+            }
+            Sym::Env(span) => Storage::Env(*span),
+            Sym::Backing(span) => Storage::Backing(*span),
+            Sym::Built(span) => Storage::Built(*span),
+            Sym::Result(span) => Storage::Result(*span),
+            Sym::Param(_) | Sym::Upvalue(_) | Sym::Pointee(_) => continue,
+        };
+        escapes.placements.insert(storage, placement);
+    }
+    // Whatever the function leaves on the local stack, its own or its callees', is freed on return:
+    // a loop that frees its passes' storage may be left by `return` mid-pass.
+    escapes.region = active.iter().any(|site| !site.result);
+    for (sym, why) in demoted {
+        escapes.reasons.insert(sym, Reason { why, at: None });
     }
 }
 
@@ -239,6 +390,24 @@ struct Result_ {
     returned: BTreeMap<Sym, Reason>,
     /// Variables first, in name order, then calls.
     candidates: Vec<Candidate>,
+    /// The storage that could be on the local stack.
+    sites: Vec<StackSite>,
+    /// Each loop's span, by its path.
+    loops: HashMap<Vec<u32>, Span>,
+}
+
+/// Storage that could be on the local stack, made at `path` (a path of loop ids). A result
+/// lives past the call; anything else is needed until a pass of the loop at depth `lifetime`
+/// ends (or the call, at 0), as variables declared there hold it. `growth` says it is an
+/// array's grown storage that may outlive the passes of the loops it is made in. A call's
+/// result (`callee` is set) is on the local stack only if its callee takes `%local`.
+struct StackSite {
+    sym: Sym,
+    path: Vec<u32>,
+    lifetime: usize,
+    result: bool,
+    growth: bool,
+    callee: Option<String>,
 }
 
 struct Pass<'a> {
@@ -265,6 +434,18 @@ struct Pass<'a> {
     captured: HashSet<String>,
     path: Vec<u32>,
     loops: u32,
+    /// Each loop's span, by its path.
+    loop_spans: HashMap<Vec<u32>, Span>,
+    /// The operations (by span) that grow an array, with the variable whose own array it is,
+    /// if it is one's.
+    growth: HashMap<Span, Option<String>>,
+    /// The operations (by span, with their loop nesting) that may grow an array with this
+    /// storage: growth operations, and calls of functions that grow what they are passed.
+    grows: HashMap<Sym, HashSet<(Span, Vec<u32>)>>,
+    /// The loop nestings each variable is assigned at.
+    assigned: HashMap<String, HashSet<Vec<u32>>>,
+    /// The variables whose address is taken, or that a closure captures.
+    addressed: HashSet<String>,
     changed: bool,
     pointer_receivers: HashSet<String>,
 }
@@ -299,6 +480,11 @@ impl<'a> Pass<'a> {
             captured: function.env.iter().flatten().map(|p| p.name.clone()).collect(),
             path: Vec::new(),
             loops: 0,
+            loop_spans: HashMap::new(),
+            growth: HashMap::new(),
+            grows: HashMap::new(),
+            assigned: HashMap::new(),
+            addressed: HashSet::new(),
             changed: false,
             pointer_receivers,
         }
@@ -379,7 +565,9 @@ impl<'a> Pass<'a> {
         let mut out = Set::new();
         for sym in set {
             match sym {
-                Sym::Local(_) | Sym::Env(_) | Sym::Backing(_) | Sym::Result(_) => out.extend(self.holding(sym)),
+                Sym::Local(_) | Sym::Env(_) | Sym::Backing(_) | Sym::Built(_) | Sym::Result(_) => {
+                    out.extend(self.holding(sym))
+                }
                 Sym::Param(_) | Sym::Upvalue(_) => {
                     out.insert(Sym::Pointee(Box::new(sym.clone())));
                 }
@@ -418,11 +606,35 @@ impl<'a> Pass<'a> {
         stmts.iter().for_each(|s| self.stmt(s));
     }
 
-    fn looped(&mut self, body: impl FnOnce(&mut Self)) {
+    fn looped(&mut self, span: Span, body: impl FnOnce(&mut Self)) {
         self.loops += 1;
         self.path.push(self.loops);
+        self.loop_spans.insert(self.path.clone(), span);
         body(self);
         self.path.pop();
+    }
+
+    /// The storage the operation at `span` builds, made here.
+    fn build(&mut self, span: Span) -> Sym {
+        let sym = Sym::Built(span);
+        self.made.entry(sym.clone()).or_default().insert(self.path.clone());
+        sym
+    }
+
+    /// Record that the operation at `span` may grow an array with any storage in `set`.
+    fn may_grow(&mut self, set: &Set, span: Span) {
+        for sym in set {
+            self.grows.entry(sym.clone()).or_default().insert((span, self.path.clone()));
+        }
+    }
+
+    /// Record an assignment to `target` here.
+    fn note_assigned(&mut self, target: &IrExpr) {
+        if let IrExprKind::Tuple(targets) = &target.kind {
+            targets.iter().for_each(|t| self.note_assigned(t));
+        } else if let Some(root) = self.root(target) {
+            self.assigned.entry(root).or_default().insert(self.path.clone());
+        }
     }
 
     fn stmt(&mut self, stmt: &IrStmt) {
@@ -444,14 +656,14 @@ impl<'a> Pass<'a> {
                     self.send_back(&set, stmt.span);
                 }
             }
-            IrStmtKind::While { cond, body, .. } => self.looped(|this| {
+            IrStmtKind::While { cond, body, .. } => self.looped(stmt.span, |this| {
                 this.eval(cond);
                 this.stmts(body);
             }),
             IrStmtKind::ForRange { var, start, end, body, .. } => {
                 self.eval(start);
                 self.eval(end);
-                self.looped(|this| {
+                self.looped(stmt.span, |this| {
                     this.declare(var, stmt.span);
                     this.stmts(body);
                 });
@@ -459,7 +671,7 @@ impl<'a> Pass<'a> {
             IrStmtKind::ForEach { array, index, elem, body } => {
                 let held = self.eval(array);
                 let items = self.union(&held, &self.load(&held));
-                self.looped(|this| {
+                self.looped(stmt.span, |this| {
                     this.declare(&elem.name, stmt.span);
                     this.add(&elem.name, items);
                     if let Some(index) = index {
@@ -523,6 +735,7 @@ impl<'a> Pass<'a> {
         if let Some(root) = self.root(place) {
             // Evaluate subexpressions (an index) for their effects.
             self.eval_children_of_place(place);
+            self.addressed.insert(root.clone());
             return Set::from([Sym::Local(root)]);
         }
         match &place.kind {
@@ -593,6 +806,7 @@ impl<'a> Pass<'a> {
     fn can_hold(&self, ty: &Type, seen: &mut Vec<Type>) -> bool {
         match ty {
             Type::Pointer(_) | Type::Array(_) | Type::Func { .. } | Type::Nil => true,
+            Type::Primitive(name) if name == "string" => true,
             Type::StaticArray(elem, _) => self.can_hold(elem, seen),
             Type::Tuple(elems) => elems.iter().any(|e| self.can_hold(e, seen)),
             Type::Struct { .. } | Type::Union { .. } => {
@@ -632,6 +846,7 @@ impl<'a> Pass<'a> {
             IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures } => {
                 let env = Sym::Env(expr.span);
                 self.made.entry(env.clone()).or_default().insert(self.path.clone());
+                self.addressed.extend(captures.iter().cloned());
                 self.hold(env.clone(), captures.iter().map(|c| Sym::Local(c.clone())).collect());
                 if let IrExprKind::Closure { item, type_args, .. } = &expr.kind {
                     let closure = key(item, type_args);
@@ -657,24 +872,29 @@ impl<'a> Pass<'a> {
                 Set::from([env])
             }
             IrExprKind::Instantiate { closure, .. } => self.eval(closure),
-            IrExprKind::Method { receiver, item, type_args } => {
-                let held = self.method_receiver(receiver, &key(item, type_args));
-                held
-            }
+            IrExprKind::Method { receiver, item, type_args } => self.method_receiver(receiver, &key(item, type_args)),
             IrExprKind::Tuple(elems) | IrExprKind::Variant { args: elems, .. } => {
                 self.eval_all(elems).into_iter().flatten().collect()
             }
             IrExprKind::StructLiteral { members, .. } => {
                 members.iter().flat_map(|(_, v)| self.eval(v)).collect()
             }
+            // Expanding formatting (`format.rs`) leaves only conversions of a number, a rune, or a bool, whose text is static.
+            IrExprKind::Convert(operand) if is_string(&expr.ty) => {
+                self.eval(operand);
+                match &operand.ty {
+                    Type::Primitive(name) if name == "bool" => Set::new(),
+                    _ => Set::from([self.build(expr.span)]),
+                }
+            }
             IrExprKind::Unary { operand, .. } | IrExprKind::Convert(operand) => {
                 self.eval(operand);
                 Set::new()
             }
-            IrExprKind::Binary { lhs, rhs, .. } => {
+            IrExprKind::Binary { op, lhs, rhs } => {
                 self.eval(lhs);
                 self.eval(rhs);
-                Set::new()
+                if *op == BinaryOp::Add && is_string(&lhs.ty) { Set::from([self.build(expr.span)]) } else { Set::new() }
             }
             IrExprKind::Field { target, .. } => {
                 let held = self.eval(target);
@@ -685,8 +905,12 @@ impl<'a> Pass<'a> {
                 self.load(&held)
             }
             IrExprKind::AddressOf(place) => self.address_of(place),
-            IrExprKind::Assign { target, value, .. } => {
-                let held = self.eval(value);
+            IrExprKind::Assign { op, target, value } => {
+                self.note_assigned(target);
+                let mut held = self.eval(value);
+                if *op == AssignOp::Add && is_string(&target.ty) {
+                    held = Set::from([self.build(expr.span)]);
+                }
                 self.store(target, &held);
                 held
             }
@@ -779,6 +1003,10 @@ impl<'a> Pass<'a> {
             if flag(&summary.pointee_to_result) {
                 result.extend(self.deep(&self.load(set)));
             }
+            if flag(&summary.grows) {
+                let reached = self.union(&self.deep(set), &self.load(set));
+                self.may_grow(&reached, call.span);
+            }
         }
         // The callee may also return storage it makes, holding what it was given.
         if self.can_hold(&call.ty, &mut Vec::new()) {
@@ -811,25 +1039,36 @@ impl<'a> Pass<'a> {
                 if is_static(&args[0]) { held } else { self.load(&held) }
             }
             ArraySet => {
-                let array = self.eval(&args[0]);
+                self.eval(&args[0]);
                 self.eval(&args[1]);
                 let value = self.eval(&args[2]);
                 match (is_static(&args[0]), self.root(&args[0])) {
-                    (true, Some(root)) if !self.captured.contains(&root) => self.add(&root, value),
+                    (true, Some(root)) if !self.captured.contains(&root) => {
+                        self.assigned.entry(root.clone()).or_default().insert(self.path.clone());
+                        self.add(&root, value)
+                    }
                     _ => self.sink(&value, Why::Stored(Store::Element), expr.span),
                 }
-                let _ = array;
                 Set::new()
             }
-            ArrayPush => {
-                self.eval(&args[0]);
+            ArrayPush | ArrayReserve => {
+                // The array keeps its storage, or moves to storage built here holding its elements.
+                let array = self.eval(&args[0]);
                 let value = self.eval(&args[1]);
-                self.sink(&value, Why::Stored(Store::Appended), expr.span);
-                value
-            }
-            ArrayReserve => {
-                self.eval_all(args);
-                Set::new()
+                if op == ArrayPush {
+                    self.sink(&value, Why::Stored(Store::Appended), expr.span);
+                }
+                let grown = self.build(expr.span);
+                let root = self.root(&args[0]);
+                self.growth.insert(expr.span, root);
+                self.may_grow(&self.union(&array, &Set::from([grown.clone()])), expr.span);
+                // Through a parameter, what its array's storage holds is not told apart from that storage.
+                if matches!(&args[0].ty, Type::Array(elem) if self.can_hold(elem, &mut Vec::new())) {
+                    let elements = self.load(&array);
+                    self.hold(grown.clone(), elements);
+                }
+                self.store(&args[0], &Set::from([grown]));
+                if op == ArrayPush { value } else { Set::new() }
             }
             ArrayElementPtr => {
                 if is_static(&args[0]) {
@@ -862,17 +1101,34 @@ impl<'a> Pass<'a> {
             ArrayCopy => {
                 let held = self.eval(&args[0]);
                 let elements = if is_static(&args[0]) { held } else { self.load(&held) };
-                self.sink(&elements, Why::Stored(Store::Copied), expr.span);
-                Set::new()
+                let copy = self.build(expr.span);
+                self.hold(copy.clone(), elements);
+                Set::from([copy])
             }
-            ArrayLength | ArrayUtf8 | StringLength | StringData | StringByteAt | StringSlice { .. }
-            | BitCast | FloatMath(_) | SourceLocation | ToCString | FromCString | CopyBytes => {
+            ArrayUtf8 | CopyBytes | FormatTake | FormatRadix(_) | FormatFixed { .. } => {
+                self.eval_all(args);
+                Set::from([self.build(expr.span)])
+            }
+            // Padding gives its text when it is wide enough.
+            Pad { .. } => {
+                let mut held = self.eval(&args[0]);
+                self.eval_all(&args[1..]);
+                held.insert(self.build(expr.span));
+                held
+            }
+            StringData | StringSlice { .. } => {
+                let held = self.eval(&args[0]);
+                self.eval_all(&args[1..]);
+                held
+            }
+            ArrayLength | StringLength | StringByteAt | BitCast | FloatMath(_) | SourceLocation | ToCString
+            | FromCString => {
                 self.eval_all(args);
                 Set::new()
             }
             // Formatting reads what it is given and keeps nothing.
-            FormatBegin | FormatPrint | FormatTake | FormatText | FormatQuoted | FormatScalar | FormatEnter
-            | FormatLeave | FormatLabel | FormatReference | Format(_) | FormatRadix(_) | FormatFixed { .. } | Pad { .. } => {
+            FormatBegin | FormatPrint | FormatText | FormatQuoted | FormatScalar | FormatEnter | FormatLeave
+            | FormatLabel | FormatReference | Format(_) => {
                 self.eval_all(args);
                 Set::new()
             }
@@ -900,29 +1156,36 @@ impl<'a> Pass<'a> {
             to_result: flags(&self.returned, Sym::Param),
             pointee_escapes: flags(&self.escaped, pointee),
             pointee_to_result: flags(&self.returned, pointee),
+            grows: (0..params)
+                .map(|i| self.grows.contains_key(&Sym::Param(i)) || self.grows.contains_key(&pointee(i)))
+                .collect(),
             ..Summary::default()
         };
 
         // A symbol reached from a variable declared outside the loop that made it cannot live
         // in the frame: the frame slot is shared by every iteration.
         let mut outlived: BTreeMap<Sym, Reason> = BTreeMap::new();
-        let mut holders: Vec<&String> = self.declared.keys().collect();
+        let mut holders: Vec<(&String, Set)> =
+            self.declared.keys().map(|name| (name, self.deep(&self.holding(&Sym::Local(name.clone()))))).collect();
         // The reason names the first holder, preferably a variable of the program over a temporary.
-        holders.sort_by_key(|name| (name.contains('.'), name.as_str()));
-        for name in holders {
-            let declared = &self.declared[name];
-            for sym in self.deep(&self.holding(&Sym::Local(name.clone()))) {
+        holders.sort_by_key(|(name, _)| (name.contains('.'), name.as_str()));
+        for (name, reached) in &holders {
+            let declared = &self.declared[*name];
+            for sym in reached.iter().cloned() {
                 let made: HashSet<Vec<u32>> = match &sym {
                     Sym::Local(local) => self.declared.get(local).cloned().unwrap_or_default(),
-                    Sym::Env(_) | Sym::Backing(_) | Sym::Result(_) => self.made.get(&sym).cloned().unwrap_or_default(),
+                    Sym::Env(_) | Sym::Backing(_) | Sym::Built(_) | Sym::Result(_) => {
+                        self.made.get(&sym).cloned().unwrap_or_default()
+                    }
                     Sym::Param(_) | Sym::Upvalue(_) | Sym::Pointee(_) => continue,
                 };
                 let unsafe_ = made.iter().any(|at| declared.iter().any(|holder| !holder.starts_with(at)));
                 if unsafe_ {
-                    outlived.entry(sym).or_insert(Reason { why: Why::Outlives(name.clone()), at: None });
+                    outlived.entry(sym).or_insert(Reason { why: Why::Outlives((*name).clone()), at: None });
                 }
             }
         }
+        let sites = self.stack_sites(&holders);
         let mut reasons = self.escaped.clone();
         extend(&mut reasons, self.returned.clone().into_iter().chain(outlived).collect());
         let escapes = |sym: &Sym| reasons.contains_key(sym);
@@ -1009,7 +1272,65 @@ impl<'a> Pass<'a> {
         }
         result.declarations = result.heap_locals.iter().map(|name| (name.clone(), self.declarations[name])).collect();
         result.reasons = reasons;
-        Result_ { summary, escapes: result, escaped: self.escaped.clone(), returned: self.returned.clone(), candidates }
+        let loops = self.loop_spans.clone();
+        Result_ { summary, escapes: result, escaped: self.escaped.clone(), returned: self.returned.clone(), candidates, sites, loops }
+    }
+
+    /// The storage that could be on the local stack: what operations build and calls return,
+    /// and the variables, environments, and array literals that are only returned, unless any
+    /// of it escapes. `holders` is what each variable reaches.
+    fn stack_sites(&self, holders: &[(&String, Set)]) -> Vec<StackSite> {
+        let variables = self
+            .declared
+            .iter()
+            .filter(|(name, _)| !self.captured.contains(*name))
+            .map(|(name, at)| (Sym::Local(name.clone()), at));
+        let mut sites = Vec::new();
+        for (sym, made) in self.made.iter().map(|(sym, at)| (sym.clone(), at)).chain(variables) {
+            let result = self.returned.contains_key(&sym);
+            let built = matches!(sym, Sym::Built(_) | Sym::Result(_));
+            // Storage made by several nodes at different depths is left on the heap.
+            if self.escaped.contains_key(&sym) || made.len() != 1 || !(result || built) {
+                continue;
+            }
+            let path = made.iter().next().expect("one place").clone();
+            let lifetime = if result {
+                0
+            } else {
+                holders
+                    .iter()
+                    .filter(|(_, reached)| reached.contains(&sym))
+                    .flat_map(|(name, _)| &self.declared[*name])
+                    .map(|at| at.iter().zip(&path).take_while(|(a, b)| a == b).count())
+                    .fold(path.len(), usize::min)
+            };
+            let callee = match &sym {
+                Sym::Result(span) => match self.calls.get(span) {
+                    Some((callee, _)) => Some(callee.clone()),
+                    None => continue,
+                },
+                _ => None,
+            };
+            let growth = match &sym {
+                Sym::Built(span) if lifetime < path.len() => self.grows_alone(*span, &path[..=lifetime]),
+                _ => false,
+            };
+            sites.push(StackSite { sym, path, lifetime, result, growth, callee });
+        }
+        sites
+    }
+
+    /// Whether the growth at `span`, in the loop at `outer`, is the only one of its storage in
+    /// that loop, of a variable declared outside it, which the loop does not assign and whose
+    /// address is not taken: then in the loop only its own capacity running out moves the
+    /// array, and each move doubles it.
+    fn grows_alone(&self, span: Span, outer: &[u32]) -> bool {
+        let Some(Some(root)) = self.growth.get(&span) else { return false };
+        let inside = |at: &Vec<u32>| at.starts_with(outer);
+        !self.addressed.contains(root)
+            && self.declared.get(root).is_some_and(|at| !at.iter().any(inside))
+            && !self.assigned.get(root).is_some_and(|at| at.iter().any(inside))
+            && self.grows.get(&Sym::Built(span)).is_none_or(|by| by.iter().all(|(s, at)| *s == span || !inside(at)))
     }
 }
 

@@ -44,6 +44,17 @@ void cooper_fail(const char *message) {
     cooper_panic(message);
 }
 
+void *cooper_local_alloc(size_t size, const CooperType *type) {
+    void *storage = cooper_local_take(size);
+    return storage ? storage : cooper_alloc(size, type);
+}
+
+/* The runtime functions that allocate for the program take `local`: nonzero to allocate on the local stack, which
+   the compiler asks for when it shows the storage does not outlive the caller's frame or region. */
+static void *alloc_in(size_t size, const CooperType *type, int32_t local) {
+    return local ? cooper_local_alloc(size, type) : cooper_alloc(size, type);
+}
+
 /* A string as generated code lays it out: its bytes and their count. */
 typedef struct {
     const char *data;
@@ -52,12 +63,12 @@ typedef struct {
 
 /* Concatenate two strings into a fresh one, written to `out`. */
 void cooper_string_concat(const char *a, uint64_t a_len, const char *b, uint64_t b_len,
-                          CooperString *out) {
+                          CooperString *out, int32_t local) {
     uint64_t len = a_len + b_len;
     if (len < a_len) {
         cooper_panic("string too long");
     }
-    char *data = cooper_alloc(len, NULL);
+    char *data = alloc_in(len, NULL, local);
     if (a_len) memcpy(data, a, a_len);
     if (b_len) memcpy(data + a_len, b, b_len);
     out->data = data;
@@ -78,16 +89,17 @@ int32_t cooper_string_eq(const char *a, uint64_t a_len, const char *b, uint64_t 
    result over an array's pointer to `data` is applied here, which keeps it out of the generated
    push and reserve. */
 void *cooper_array_grow(const void *data, uint64_t len, uint64_t capacity, uint64_t size,
-                        const CooperType *elem) {
+                        const CooperType *elem, int32_t local) {
     if (size && capacity > (UINT64_MAX - 15) / size) {
         cooper_panic("array too large");
     }
     char *grown;
     if (capacity == len) {
-        grown = cooper_alloc(capacity * size, elem);
+        grown = alloc_in(capacity * size, elem, local);
     } else {
         uint64_t word = (capacity * size + 7) & ~(uint64_t)7;
-        grown = cooper_alloc_with_word(word, elem);
+        grown = local ? cooper_local_take(word + 8) : NULL;
+        if (!grown) grown = cooper_alloc_with_word(word, elem);
         *(char **)(grown + word) = grown + len * size;
     }
     cooper_typed_copy(grown, data, len * size, elem);
@@ -164,15 +176,15 @@ int32_t cooper_rune_boundary(const char *data, uint64_t len, uint64_t pos) {
 
 /* A copy of the `n` bytes at `p`, as array storage; generated code rejects a negative
    `n`. Bytes read through a null `p` are zero, as loads through nil are. */
-void *cooper_copy_bytes(const void *p, int64_t n) {
-    void *bytes = cooper_alloc((size_t)n, NULL);
+void *cooper_copy_bytes(const void *p, int64_t n, int32_t local) {
+    void *bytes = alloc_in((size_t)n, NULL, local);
     if (p && n) memcpy(bytes, p, (size_t)n);
     return bytes;
 }
 
 /* A fresh string holding the `len` bytes at `text`. */
-static void string_of(const char *text, int len, CooperString *out) {
-    char *data = cooper_alloc((size_t)len, NULL);
+static void string_of(const char *text, int len, CooperString *out, int32_t local) {
+    char *data = alloc_in((size_t)len, NULL, local);
     memcpy(data, text, (size_t)len);
     out->data = data;
     out->len = (uint64_t)len;
@@ -180,11 +192,11 @@ static void string_of(const char *text, int len, CooperString *out) {
 
 /* The decimal text of an integer: `value` as signed when `is_signed`, otherwise as the
    unsigned number with the same bits. */
-void cooper_format_int(int64_t value, int32_t is_signed, CooperString *out) {
+void cooper_format_int(int64_t value, int32_t is_signed, CooperString *out, int32_t local) {
     char text[32];
     int len = is_signed ? snprintf(text, sizeof text, "%" PRId64, value)
                         : snprintf(text, sizeof text, "%" PRIu64, (uint64_t)value);
-    string_of(text, len, out);
+    string_of(text, len, out, local);
 }
 
 /* The shortest decimal text that reads back as the same float (an `f32` when
@@ -200,9 +212,9 @@ static int float_text(double value, int32_t is_f32, char text[40]) {
     return len;
 }
 
-void cooper_format_float(double value, int32_t is_f32, CooperString *out) {
+void cooper_format_float(double value, int32_t is_f32, CooperString *out, int32_t local) {
     char text[40];
-    string_of(text, float_text(value, is_f32, text), out);
+    string_of(text, float_text(value, is_f32, text), out, local);
 }
 
 /* --- Formatting any value (`string(x)`) ---
@@ -284,8 +296,8 @@ void cooper_format_print(void) {
 }
 
 /* The formatted text, as a fresh string. */
-void cooper_format_take(CooperString *out) {
-    char *data = cooper_alloc(format_len, NULL);
+void cooper_format_take(CooperString *out, int32_t local) {
+    char *data = alloc_in(format_len, NULL, local);
     if (format_len) memcpy(data, format_text, format_len);
     out->data = data;
     out->len = format_len;
@@ -383,7 +395,8 @@ void cooper_format_reference(const void *p) {
 
 /* The low `bits` bits of `value` in base `radix` (2, 8, or 16), uppercase when `upper`:
    a negative number shows as its two's complement. */
-void cooper_format_radix(uint64_t value, int32_t bits, int32_t radix, int32_t upper, CooperString *out) {
+void cooper_format_radix(uint64_t value, int32_t bits, int32_t radix, int32_t upper, CooperString *out,
+                         int32_t local) {
     if (bits < 64) value &= ((uint64_t)1 << bits) - 1;
     const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     char buffer[64];
@@ -392,13 +405,13 @@ void cooper_format_radix(uint64_t value, int32_t bits, int32_t radix, int32_t up
         buffer[--at] = digits[value % (uint64_t)radix];
         value /= (uint64_t)radix;
     } while (value);
-    string_of(buffer + at, 64 - at, out);
+    string_of(buffer + at, 64 - at, out, local);
 }
 
 /* `value` with `precision` digits after the point. */
-void cooper_format_fixed(double value, int32_t precision, CooperString *out) {
+void cooper_format_fixed(double value, int32_t precision, CooperString *out, int32_t local) {
     int len = snprintf(NULL, 0, "%.*f", precision, value);
-    char *text = cooper_alloc((size_t)len + 1, NULL);
+    char *text = alloc_in((size_t)len + 1, NULL, local);
     snprintf(text, (size_t)len + 1, "%.*f", precision, value);
     out->data = text;
     out->len = (uint64_t)len;
@@ -417,10 +430,10 @@ static int utf8_encode(uint32_t c, char *buffer) {
 }
 
 /* The text of a rune: its UTF-8 bytes. */
-void cooper_format_rune(uint32_t c, CooperString *out) {
+void cooper_format_rune(uint32_t c, CooperString *out, int32_t local) {
     char bytes[4];
     int len = utf8_encode(c, bytes);
-    char *data = cooper_alloc((uint64_t)len, NULL);
+    char *data = alloc_in((uint64_t)len, NULL, local);
     memcpy(data, bytes, (size_t)len);
     out->data = data;
     out->len = (uint64_t)len;
@@ -464,7 +477,7 @@ uint32_t cooper_decode_rune(const char *data, uint64_t len, uint64_t pos, uint32
    (`align` 0), before it (1), or around it, the odd one after (2); or, when `zero`, with
    zeros after a leading sign. */
 void cooper_pad(const char *text, uint64_t len, int64_t width, int32_t align, int32_t fill,
-                int32_t zero, CooperString *out) {
+                int32_t zero, CooperString *out, int32_t local) {
     int64_t chars = 0;
     for (uint64_t i = 0; i < len; i++) chars += ((unsigned char)text[i] & 0xC0) != 0x80;
     if (chars >= width) {
@@ -476,7 +489,7 @@ void cooper_pad(const char *text, uint64_t len, int64_t width, int32_t align, in
     char fill_bytes[4];
     int fill_len = zero ? 1 : utf8_encode((uint32_t)fill, fill_bytes);
     if (zero) fill_bytes[0] = '0';
-    char *padded = cooper_alloc(len + (uint64_t)(missing * fill_len), NULL);
+    char *padded = alloc_in(len + (uint64_t)(missing * fill_len), NULL, local);
     uint64_t at = 0;
     int64_t before = zero || align == 1 ? missing : align == 2 ? missing / 2 : 0;
     uint64_t start = 0;

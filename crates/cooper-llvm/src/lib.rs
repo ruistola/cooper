@@ -17,7 +17,7 @@ mod gc;
 mod layout;
 mod mangle;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
 
 use cooper_frontend::diag::{line_col, Span};
@@ -115,6 +115,12 @@ pub fn emit(program: &Program, triple: &str, project: &Project, options: Options
         .iter()
         .filter_map(|f| Some((mangle::symbol(&f.item, &f.type_args), f.escapes.destination.as_ref()?.ty.clone())))
         .collect();
+    let local_results = program
+        .functions
+        .iter()
+        .filter(|f| f.escapes.local_results)
+        .map(|f| mangle::symbol(&f.item, &f.type_args))
+        .collect();
     let mut module = Module {
         project,
         nil_panic: options.nil_panic,
@@ -122,6 +128,7 @@ pub fn emit(program: &Program, triple: &str, project: &Project, options: Options
         defs: &program.defs,
         receivers,
         destinations,
+        local_results,
         declarations: BTreeSet::new(),
         strings: Vec::new(),
         types: BTreeMap::new(),
@@ -232,6 +239,8 @@ struct Module<'p> {
     /// Each function instance's symbol to the type of the destination it takes, if it takes one (see
     /// `cooper_ir::Destination`).
     destinations: HashMap<String, Type>,
+    /// The function instances (by symbol) that take `%local` (see `cooper_ir::Escapes::local_results`).
+    local_results: HashSet<String>,
     declarations: BTreeSet<String>,
     strings: Vec<String>,
     /// Named struct type definitions, by name.
@@ -259,9 +268,12 @@ impl Module<'_> {
         self.declarations.insert(declaration.to_string());
     }
 
-    /// The destination argument of a call to `symbol` that leaves the allocation to it: null, if it takes one.
-    fn null_destination(&self, symbol: &str) -> Vec<String> {
-        self.destinations.get(symbol).map(|_| "ptr null".to_string()).into_iter().collect()
+    /// The hidden arguments of a call to `symbol` that leaves the allocation of its result to it, which
+    /// puts it on the heap: a null destination and a zero `%local`, if it takes them.
+    fn heap_results(&self, symbol: &str) -> Vec<String> {
+        let destination = self.destinations.get(symbol).map(|_| "ptr null".to_string());
+        let local = self.local_results.contains(symbol).then(|| "i32 0".to_string());
+        destination.into_iter().chain(local).collect()
     }
 
     /// A private, NUL-terminated string constant holding `text`, returning its name.

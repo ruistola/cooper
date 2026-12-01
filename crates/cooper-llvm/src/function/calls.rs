@@ -21,7 +21,7 @@ impl Emitter<'_, '_> {
         let target = match &callee.kind {
             IrExprKind::FuncRef { item, type_args } => {
                 let symbol = mangle::symbol(item, type_args);
-                self.destination_operand(&symbol, span, &mut operands);
+                self.result_operands(&symbol, span, &mut operands);
                 format!("@{symbol}")
             }
             IrExprKind::Method {
@@ -30,7 +30,7 @@ impl Emitter<'_, '_> {
                 type_args,
             } => {
                 let symbol = mangle::symbol(item, type_args);
-                self.destination_operand(&symbol, span, &mut operands);
+                self.result_operands(&symbol, span, &mut operands);
                 let wanted = self.module.receivers[&symbol].clone();
                 let value = self.receiver(receiver, &wanted)?;
                 operands.push(format!("{} {}", value.ty, value.operand));
@@ -60,6 +60,15 @@ impl Emitter<'_, '_> {
         }
         let operand = self.assign(&call);
         Ok(Some(Value { ty: ret, operand }))
+    }
+
+    /// The hidden arguments of the call at `span` to `symbol` that say where it builds what it returns: its
+    /// destination and its `%local`, if it takes them.
+    fn result_operands(&mut self, symbol: &str, span: Span, operands: &mut Vec<String>) {
+        self.destination_operand(symbol, span, operands);
+        if self.module.local_results.contains(symbol) {
+            operands.push(format!("i32 {}", self.local_flag(Storage::Result(span))));
+        }
     }
 
     /// The destination argument of the call at `span` to `symbol`, if it takes one: the one this function was
@@ -219,7 +228,7 @@ impl Emitter<'_, '_> {
             args.push(format!("{llvm} %a{index}"));
             fields.push(llvm);
         }
-        let operands = [self.module.null_destination(&symbol), args.clone()].concat();
+        let operands = [self.module.heap_results(&symbol), args.clone()].concat();
         let call = format!("call {ret} @{symbol}({})", operands.join(", "));
         let result = fields.len();
         if ret != "void" {
@@ -322,7 +331,11 @@ impl Emitter<'_, '_> {
         } else {
             let shape = format!("[{} x ptr]", captures.len());
             let desc = self.module.pointers_descriptor(captures.len());
-            let env = if self.stack_envs.contains(&span) { self.stack_alloc(&shape) } else { self.heap_alloc(&shape, desc.as_deref()) };
+            let env = if self.stack_envs.contains(&span) {
+                self.stack_alloc(&shape)
+            } else {
+                self.allocate(Some(Storage::Env(span)), &shape, desc.as_deref())
+            };
             for (index, name) in captures.iter().enumerate() {
                 let place = self.lookup(name);
                 let ptr = if place.llvm.is_some() { place.ptr } else { "null".to_string() };
@@ -378,7 +391,7 @@ impl Emitter<'_, '_> {
         }
         let ret = self.signature_type(return_type, span)?;
         let mut params = vec!["ptr %env".to_string()];
-        let mut args = self.module.null_destination(symbol);
+        let mut args = self.module.heap_results(symbol);
         let mut body = String::new();
         match receiver {
             Some(Type::Pointer(_)) => args.push("ptr %env".to_string()),

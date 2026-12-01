@@ -151,7 +151,8 @@ points-to analysis in the manner of Go's: each value is the set of storage whose
 hold, and an address that reaches a `return`, a global, memory written through a pointer or into a
 heap array, an argument a callee may keep, or an unknown callee makes that storage escape, along
 with whatever it points to. Reads through a pointer yield what the pointed-to variables, array
-literals, and closure environments hold. `copy` makes the elements it copies escape. Storage reachable from a variable
+literals, and closure environments hold. What an operation builds (`Built`: an array's grown storage or `copy`, a
+string's text) is storage of its own, holding what its elements point to. Storage reachable from a variable
 declared outside the loop that made it escapes too, since a frame slot is shared by every iteration
 while each pass binds a fresh variable. The analysis keys variables by name, so it first renames
 (`rename.rs`) every declaration after the first of a name to `name'n`, resolving uses as the
@@ -168,6 +169,17 @@ hidden first argument, `%dest`, and builds the variable there, or on the heap wh
 caller passes a slot in its frame when the call's result symbol does not escape it, and null
 otherwise; a function whose result is such a call's can pass its own `%dest` on instead. Thunks and
 C callbacks pass null.
+Storage that does not escape but cannot be in the frame, because its size is known only at run time or it is
+returned, goes on the thread's *local stack* (`Escapes::placements`), which the runtime bump-allocates at the low end
+of each thread's stack reservation (`sched.c`); compiled code finds its header from the frame address. A function
+with such storage takes a mark (the header's `top`) on entry and stores it back on return (`Escapes::region`). A
+loop whose passes make storage needed only for that pass does the same for each pass (`Escapes::resets`), so storage
+made in it that outlives a pass goes on the heap; elsewhere only an array's growth may outlive the pass that makes
+it, when the array is a variable declared outside the loop, which the loop neither assigns nor grows otherwise: each
+move doubles its capacity, so the loop leaves at most twice what the array keeps. A function whose returned storage
+could be on the local stack (`Escapes::local_results`, a fixpoint over the calls whose results functions return)
+takes a hidden `i32 %local`: when it is nonzero, the function leaves that storage on the local stack, in its
+caller's region, instead of on the heap. Thunks and C callbacks pass zero.
 The analysis keeps the first reason it finds for each escaping symbol (returned, stored where, passed to
 which callee, captured by which closure), and `allocations.rs` turns those reasons, with the operations that
 always allocate, into the allocation report of `cooper check --allocations`

@@ -140,17 +140,48 @@ static void test_many_threads_and_stack_reuse(void) {
 
 static long depth_reached;
 static long recurse(long n) {
-    volatile char pad[96];
-    pad[0] = (char)n;
+    volatile char pad[1024]; /* indexed by `n`, so the frame holds all of it */
+    pad[n % 1024] = (char)n;
     if (n == 0) return pad[0];
-    return recurse(n - 1) + pad[0] % 2;
+    return recurse(n - 1) + pad[n % 1024] % 2;
 }
 static void deep(void *env) { depth_reached = recurse((long)env) + 1; finished(); }
 
 static void test_deep_recursion_on_a_thread_stack(void) {
-    /* About 60000 frames of over 100 bytes: several MiB, well inside the 8 MiB reservation. */
+    /* 5500 frames of over 1 KiB: over 5 MiB, inside the 8 MiB reservation. */
     start(1);
-    cooper_spawn(deep, (void *)60000);
+    cooper_spawn(deep, (void *)5500);
+    wait_all();
+    CHECK(depth_reached > 0);
+}
+
+/* The running thread's local stack `top`, which compiled code reads as a mark and stores back to free what it put
+   there since. */
+static char **local_top(void) {
+    return (char **)(((uintptr_t)__builtin_frame_address(0) | (uintptr_t)cooper_stack_mask) + 1 - 16);
+}
+
+static int local_grew;
+static void grow_local(void *env) {
+    (void)env;
+    char *mark = *local_top();
+    size_t size = (size_t)3 << 20;
+    char *storage = cooper_local_take(size);
+    local_grew = storage && storage[0] == 0 && storage[size - 1] == 0 && !cooper_local_take(size);
+    *local_top() = mark;
+    finished();
+}
+
+/* A local stack grows into the reservation, but leaves the stack half the room below the frame that grows it, and
+   gives the room back when its thread finishes: the next thread on the reservation recurses as deep as ever. */
+static void test_a_grown_local_stack_gives_its_room_back(void) {
+    start(1);
+    cooper_spawn(grow_local, NULL);
+    wait_all();
+    CHECK(local_grew);
+    depth_reached = 0;
+    start(1);
+    cooper_spawn(deep, (void *)5500);
     wait_all();
     CHECK(depth_reached > 0);
 }
@@ -170,12 +201,12 @@ static void test_scan_visits_every_stack(void) {
     cooper_save_stack_pointer((void *)&here);
     cooper_scan_threads(inspect, NULL, 1);
     /* The two threads' stacks (the new one's prepared frame, and the running one's from here up), and each
-       one's code and environment words. */
-    CHECK(ranges_seen == 4);
+       one's local stack and code and environment words. */
+    CHECK(ranges_seen == 6);
     CHECK(largest_range >= 64);
     /* Each thread is scanned once for a cycle. */
     cooper_scan_threads(inspect, NULL, 1);
-    CHECK(ranges_seen == 4);
+    CHECK(ranges_seen == 6);
     for (int i = 0; i < 3; i++) cooper_yield();
 }
 
@@ -394,6 +425,7 @@ static int run_tests(void) {
     test_marking_scans_each_stack_once_before_it_runs();
     if (one) {
         test_scan_visits_every_stack();
+        test_a_grown_local_stack_gives_its_room_back();
     } else {
         test_ping_pong_across_ms();
         test_idle_ms_steal_work();

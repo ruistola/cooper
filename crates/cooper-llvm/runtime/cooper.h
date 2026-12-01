@@ -49,6 +49,13 @@ void *cooper_alloc(size_t size, const CooperType *type);
    classes can cover it), so it may hold only zero or an address within the allocation. */
 void *cooper_alloc_with_word(size_t size, const CooperType *type);
 
+/* As cooper_alloc, on the running thread's local stack (see sched.c), or on the heap when it is full. Compiled code
+   inlines the bump of the stack's header, which cooper_stack_mask finds from the stack pointer, and calls this when
+   `size` does not fit below the header's limit. cooper_local_take gives NULL instead of heap storage. */
+void *cooper_local_alloc(size_t size, const CooperType *type);
+void *cooper_local_take(size_t size);
+extern int64_t cooper_stack_mask;
+
 /* The scheduler (sched.c), which runs the language's threads. Start a thread running `code(env)`: a
    function taking its environment, as a closure's code does. It first runs when the current thread blocks or
    yields. Gives the thread's id. */

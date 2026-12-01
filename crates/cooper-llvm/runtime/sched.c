@@ -15,11 +15,15 @@
  * queue. An M that finds nothing gives its P back and sleeps on a condition variable. Ms start lazily: making
  * a thread runnable wakes an M (or starts one) only if a P is idle and no M is already looking for work.
  *
- * Each thread has a stack of its own: a large virtual reservation (8 MiB by default, COOPER_STACK_KIB)
- * with a guard page at its low end. The operating system commits a page only when the thread first
- * touches it, so a thread costs the pages it uses, and one that recurses deeply has the room an OS
- * thread would. A thread that overflows hits the guard page, and a signal handler reports it. Stacks never move,
- * so pointers into them stay valid. Finished threads are kept with their stacks for reuse.
+ * Each thread has a stack of its own: a large virtual reservation (8 MiB by default, COOPER_STACK_KIB, rounded
+ * up to a power of two). The stack grows down from its top, and the thread's local stack (see "the local stack"),
+ * where compiled code bump-allocates storage that the compiler knows dies with a frame or a loop pass, grows up
+ * from its low end, with a guard page between them. The operating system commits a page only when the thread
+ * first touches it, so a thread costs the pages it uses, and one that recurses deeply has the room an OS thread
+ * would. A thread that overflows hits the guard page, and a signal handler reports it. Stacks never move, so
+ * pointers into them stay valid. Finished threads are kept with their stacks for reuse. The reservation is aligned
+ * to its size, so that compiled code finds the local stack's header, at the top of the reservation, from its own
+ * stack pointer, without a thread-local, which a thread moving between Ms would make stale.
  *
  * The collector stops the world briefly to begin and to end marking: every M holding a P stops at a safe point
  * (the compiler's polls of cooper_poll_word at function entries and loop back-edges, the allocator, lock spins,
@@ -108,7 +112,8 @@ typedef struct Thread {
     struct Thread *all_next;  /* every thread record ever made; set once */
     uint64_t id;
     uint64_t alive;           /* atomic: id + 1 from the start until its code returns, then 0 */
-    uintptr_t stack_low, stack_top; /* 0 when a finished thread's stack was returned to the system */
+    uintptr_t stack_low, stack_top; /* the reservation; 0 when a finished thread's was returned to the system */
+    bool local_grown;         /* its local stack grew past its initial room (see local_shrink) */
     int64_t state;            /* atomic: a state, with PERMIT possibly set */
     int64_t in_c;             /* atomic: in a C call, with `sp` and `regs` recorded on entry */
     uintptr_t regs[C_SAVED_WORDS]; /* the callee-saved registers on entering C */
@@ -205,7 +210,7 @@ struct M {
 /* Every global of the scheduler is classified here by who may touch it.
      per-M:      this_m (thread-local) and what it points to, the signal alternate stack
      per-P:      the fields of P not marked otherwise
-     immutable after cooper_sched_init: nprocs, allp, stack_size, guard_size, page_size
+     immutable after cooper_sched_init: nprocs, allp, stack_size, guard_size, page_size, cooper_stack_mask
      set with the world stopped: scan_cycle (read atomically), hooks, mark_starting, timers_scanned, idle_sweep
      atomic:     next_id, next_m_id, all_threads, pooled, cooper_poll_word, stacks_pending, foreign_callbacks, and
                  the fields of sched so marked
@@ -265,6 +270,8 @@ static int64_t pooled;        /* finished threads holding a stack */
    threads all blocked are not a deadlock. */
 static bool foreign_callbacks;
 static size_t stack_size = (size_t)8 << 20, guard_size, page_size;
+/* A thread's reservation is stack_size, aligned to its size: the mask of an address's offset in it. */
+int64_t cooper_stack_mask;
 /* Nonzero while the world is stopping or stopped, and while the monitor's preemption requests are pending:
    each adds one. */
 int64_t cooper_poll_word;
@@ -630,6 +637,84 @@ static void wakep(void) {
     startm(true);
 }
 
+/* --- the local stack ---
+
+   Storage that the compiler shows does not outlive a frame or a loop pass, but that cannot be in the frame (its size
+   is not known when the function is compiled, or it is a result the caller owns), is bump-allocated on the thread's
+   local stack, which grows up from the low end of the thread's reservation, below the guard page, while the stack
+   grows down from its top. Compiled code takes a mark (the header's `top`) where a frame or a loop pass begins and
+   stores it back where they end, which frees everything allocated since; so a thread finishes with `top` back at
+   the low end. An allocation that does not fit below `limit` moves `limit` and the guard page up, but leaves the
+   stack at least half the room below the frame that allocates; past that, it is on the heap: what the local stack
+   holds could always be on the heap instead. The collector scans the
+   local stack from its low end to `top`, as it scans the stack. Compiled code allocates and frees here without a
+   safe point in between, so the header changes only while the thread runs, and is read by others only while it
+   does not. */
+
+typedef struct {
+    char *top;
+    char *limit; /* where the guard page begins */
+} LocalStack;
+
+/* The header's place, at the top of the reservation, where compiled code also finds it (cooper-llvm's `local`). */
+#define LOCAL_HEADER 16
+/* The room a local stack starts with, at most: a page-multiple, as stack_size / 4 is. */
+#define LOCAL_INITIAL ((size_t)64 << 10)
+
+static LocalStack *local_stack(uintptr_t stack_top) {
+    return (LocalStack *)(stack_top - LOCAL_HEADER);
+}
+
+/* The limit a local stack starts with. */
+static uintptr_t local_initial(uintptr_t stack_low) {
+    return stack_low + (stack_size / 4 < LOCAL_INITIAL ? stack_size / 4 : LOCAL_INITIAL);
+}
+
+/* `size` zeroed bytes on the running thread's local stack, or NULL if they do not fit. `top` and `limit` stay
+   multiples of 16, so a `size` that fits rounds up to 16 and still fits. */
+void *cooper_local_take(size_t size) {
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    LocalStack *local = local_stack((here | (uintptr_t)cooper_stack_mask) + 1);
+    uintptr_t low = (uintptr_t)local + LOCAL_HEADER - stack_size;
+    uintptr_t top = (uintptr_t)local->top, limit = (uintptr_t)local->limit;
+    uintptr_t ceiling = (low + (here - low) / 2) & ~(uintptr_t)(page_size - 1);
+    if (ceiling < top + guard_size || size > ceiling - guard_size - top) return NULL;
+    uintptr_t needed = top + ((size + 15) & ~(size_t)15);
+    if (needed > limit) {
+        uintptr_t grown = limit;
+        while (grown < needed) grown = low + 2 * (grown - low);
+        if (grown > ceiling - guard_size) grown = ceiling - guard_size;
+        if (mprotect((void *)grown, guard_size, PROT_NONE) != 0 ||
+            mprotect((void *)limit, guard_size, PROT_READ | PROT_WRITE) != 0) {
+            cooper_panic("cannot move a thread's guard page");
+        }
+        local->limit = (char *)grown;
+        get_m()->current->local_grown = true;
+    }
+    local->top = (char *)needed;
+    memset((void *)top, 0, size);
+    return (void *)top;
+}
+
+/* For the collector: `thread`'s local stack, as the range in use. */
+static void local_range(Thread *thread, uintptr_t *low, uintptr_t *high) {
+    *low = thread->stack_low;
+    *high = (uintptr_t)local_stack(thread->stack_top)->top;
+}
+
+/* A finished thread whose local stack grew moves the guard page back, so that the next thread to use the
+   reservation has all of it for its stack. The pages stay, as the stack's do. */
+static void local_shrink(Thread *thread) {
+    LocalStack *local = local_stack(thread->stack_top);
+    uintptr_t initial = local_initial(thread->stack_low);
+    if (mprotect((void *)initial, guard_size, PROT_NONE) != 0 ||
+        mprotect(local->limit, guard_size, PROT_READ | PROT_WRITE) != 0) {
+        cooper_panic("cannot move a thread's guard page");
+    }
+    local->limit = (char *)initial;
+    thread->local_grown = false;
+}
+
 /* --- scanning stacks while the program runs ---
 
    Between cooper_mark_begin and cooper_mark_end the collector marks while threads run, and each thread's stack is
@@ -662,6 +747,9 @@ static uintptr_t scan_low(Thread *thread, uintptr_t sp) {
    if it is in C, and its code and environment. A finished thread's record holds nothing. */
 static void scan_waiting(Thread *thread, uint64_t cycle) {
     if (LOAD(&thread->state) != DEAD) {
+        uintptr_t low, high;
+        local_range(thread, &low, &high);
+        hooks.scan(low, high);
         hooks.scan(scan_low(thread, (uintptr_t)thread->sp), thread->stack_top);
         if (LOAD(&thread->in_c)) hooks.scan((uintptr_t)thread->regs, (uintptr_t)(thread->regs + C_SAVED_WORDS));
         hooks.scan((uintptr_t)&thread->code, (uintptr_t)(&thread->env + 1));
@@ -674,6 +762,9 @@ static __attribute__((noinline)) void scan_own_frames(Thread *thread, uint64_t c
     volatile char here = 0;
     scan_lock(thread);
     if (LOAD(&thread->scanned) != cycle) {
+        uintptr_t low, high;
+        local_range(thread, &low, &high);
+        hooks.scan(low, high);
         hooks.scan(scan_low(thread, (uintptr_t)&here), thread->stack_top);
         hooks.scan((uintptr_t)&thread->code, (uintptr_t)(&thread->env + 1));
         STORE(&thread->scanned, cycle);
@@ -1269,6 +1360,7 @@ static void complete(M *m, Thread *thread) {
             munmap((void *)thread->stack_low, stack_size);
             thread->stack_low = thread->stack_top = 0;
         } else {
+            if (thread->local_grown) local_shrink(thread);
             ADD(&pooled, 1);
         }
         thread->next = p->free;
@@ -1331,6 +1423,39 @@ static void thread_entry(void) {
     __builtin_trap(); /* a dead thread is never resumed */
 }
 
+/* Reservations are cut from chunks of this many, each aligned once, so that aligning one costs no system call and
+   reservations lie side by side: threads that run in turn then touch fewer page tables. */
+#define STACK_BATCH 16
+
+static struct {
+    pthread_mutex_t lock;
+    uintptr_t next, end; /* the rest of the current chunk */
+} stacks = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+/* A reservation for a thread: stack_size, aligned to its size, with the guard page above the local stack's initial
+   room. */
+static uintptr_t reserve_stack(void) {
+    size_t size = stack_size;
+    pthread_mutex_lock(&stacks.lock);
+    if (stacks.next == stacks.end) {
+        size_t chunk = STACK_BATCH * size;
+        char *memory = mmap(NULL, chunk + size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+        if (memory == MAP_FAILED) cooper_panic("out of memory for a thread stack");
+        uintptr_t low = ((uintptr_t)memory + size - 1) & ~(uintptr_t)(size - 1);
+        if (low > (uintptr_t)memory) munmap(memory, low - (uintptr_t)memory);
+        if (low < (uintptr_t)memory + size) munmap((void *)(low + chunk), (uintptr_t)memory + size - low);
+        stacks.next = low;
+        stacks.end = low + chunk;
+    }
+    uintptr_t low = stacks.next;
+    stacks.next += size;
+    pthread_mutex_unlock(&stacks.lock);
+    if (mprotect((void *)local_initial(low), guard_size, PROT_NONE) != 0) cooper_panic("cannot protect a thread stack");
+    local_stack(low + size)->top = (char *)low;
+    local_stack(low + size)->limit = (char *)local_initial(low);
+    return low;
+}
+
 /* Give `thread` a stack (unless it kept one), and a first frame that starts `code(env)`, below `reserve` bytes
    at the top of the stack, which the result points to. */
 static char *thread_prepare(Thread *thread, void *code, void *env, size_t reserve) {
@@ -1340,13 +1465,10 @@ static char *thread_prepare(Thread *thread, void *code, void *env, size_t reserv
     if (thread->stack_low) {
         ADD(&pooled, -1);
     } else {
-        void *memory = mmap(NULL, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-        if (memory == MAP_FAILED) cooper_panic("out of memory for a thread stack");
-        if (mprotect(memory, guard_size, PROT_NONE) != 0) cooper_panic("cannot protect a thread stack");
-        thread->stack_low = (uintptr_t)memory;
+        thread->stack_low = reserve_stack();
         thread->stack_top = thread->stack_low + stack_size;
     }
-    char *frame = (char *)thread->stack_top - reserve - FRAME_BYTES;
+    char *frame = (char *)thread->stack_top - LOCAL_HEADER - reserve - FRAME_BYTES;
     memset(frame, 0, FRAME_BYTES);
     *(void (**)(void))(frame + FRAME_ENTRY_OFFSET) = thread_entry;
     thread->sp = frame;
@@ -1567,6 +1689,9 @@ int cooper_callback_enter(uintptr_t *saved) {
     if (!m) return -1;
     if (!m->current) cooper_panic("a C callback from the Cooper runtime's own code");
     Thread *thread = m->current;
+    /* Cooper code finds its local stack from the stack pointer, so it runs only on a thread's own stack. */
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    if (here < thread->stack_low || here >= thread->stack_top) return -1;
     if (!LOAD(&thread->in_c)) return 0;
     saved[0] = (uintptr_t)thread->sp;
     memcpy(saved + 1, thread->regs, sizeof thread->regs);
@@ -1842,6 +1967,9 @@ void cooper_scan_threads(void (*scan)(void *context, uintptr_t low, uintptr_t hi
         seen = LOAD(&thread->scanned);
         if (seen == cycle || !CAS(&thread->scanned, seen, cycle)) continue;
         if (LOAD(&thread->state) == DEAD) continue;
+        uintptr_t low, high;
+        local_range(thread, &low, &high);
+        scan(context, low, high);
         scan(context, scan_low(thread, (uintptr_t)thread->sp), thread->stack_top);
         if (LOAD(&thread->in_c)) scan(context, (uintptr_t)thread->regs, (uintptr_t)(thread->regs + C_SAVED_WORDS));
         scan(context, (uintptr_t)&thread->code, (uintptr_t)(&thread->env + 1));
@@ -1859,7 +1987,8 @@ static void on_fault(int signal_number, siginfo_t *info, void *context) {
     (void)context;
     uintptr_t address = (uintptr_t)info->si_addr;
     Thread *current = this_m ? this_m->current : NULL;
-    if (current && address >= current->stack_low && address < current->stack_low + guard_size) {
+    uintptr_t guard = current && current->stack_low ? (uintptr_t)local_stack(current->stack_top)->limit : 0;
+    if (guard && address >= guard && address < guard + guard_size) {
         char number[24];
         size_t length = 0;
         uint64_t id = current->id;
@@ -1881,9 +2010,10 @@ void cooper_sched_init(void) {
     page_size = (size_t)sysconf(_SC_PAGESIZE);
     guard_size = page_size;
     const char *kib = getenv("COOPER_STACK_KIB");
-    if (kib && atol(kib) > 0) stack_size = (size_t)atol(kib) * 1024;
-    stack_size = (stack_size + page_size - 1) / page_size * page_size;
-    if (stack_size < 4 * page_size) stack_size = 4 * page_size;
+    size_t wanted = kib && atol(kib) > 0 ? (size_t)atol(kib) * 1024 : stack_size;
+    stack_size = 4 * page_size;
+    while (stack_size < wanted) stack_size *= 2;
+    cooper_stack_mask = (int64_t)(stack_size - 1);
     const char *threads = getenv("COOPER_THREADS");
     nprocs = threads && atoi(threads) > 0 ? atoi(threads) : (int)sysconf(_SC_NPROCESSORS_ONLN);
     if (nprocs < 1) nprocs = 1;

@@ -7,6 +7,7 @@
 # stdout: 4 5
 # stdout: 6 2
 # stdout: 3 3
+# stdout: 6 5 4 42 7 2 3
 # Values whose address may outlive a frame stay valid: an address that is returned, stored
 # through a pointer, passed to a callee that keeps or returns it, captured by a closure that is
 # returned or kept past a loop pass, taken of a static array that is then sliced and returned,
@@ -14,7 +15,9 @@
 # from a variable declared outside the loop that made it. `clobber` overwrites the stack where
 # a frame just returned from was, so an address left pointing into it reads something else.
 # Values that do not outlive the frame are the same either way, which these also check, and
-# `#local` and `#noalloc` assert some of them.
+# `#local` and `#noalloc` assert some of them. A variable that is only returned (as in `fresh`) is
+# built in storage its caller provides: in the caller's frame, or on the heap when the caller keeps
+# the result past its frame or calls through a function value.
 use {
     std.io,
 }
@@ -45,6 +48,19 @@ func fresh(n: i32): Point^ {
     a.x = n
     return &a
 }
+
+func forwarded(n: i32): Point^ {
+    return fresh(n + 1)
+}
+
+func pick(c: bool, p: Point^): Point^ {
+    if c then return p
+    let a: Point
+    a.x = 42
+    return &a
+}
+
+let keptPoint: Point^
 
 func viaCallee(n: i32): Point^ {
     let a: Point
@@ -169,4 +185,18 @@ func main() {
     io.println("{collect()[1] + 3} {collect()[2] + 3}")
     io.println("{localOnly()} {collect().length() - 1}")
     io.println("{[1, 2, 3].length()} {[p.x, q.x].length() + 1}")
+    keptPoint = forwarded(5)
+    let lastPoint: Point^
+    sum := 0
+    for i in 0..3 do {
+        lastPoint = fresh(i)
+        r := fresh(i)
+        sum += r.x
+    }
+    make := fresh
+    viaValue := make(4)
+    picked := pick(false, nil)
+    same := pick(true, p)
+    clobber(99)
+    io.println("{keptPoint.x} {forwarded(4).x} {viaValue.x} {picked.x} {same.x} {lastPoint.x} {sum}")
 }

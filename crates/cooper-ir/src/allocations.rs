@@ -20,7 +20,7 @@ use cooper_frontend::resolve::Callable;
 use cooper_frontend::types::Type;
 use cooper_frontend::{CheckedProject, Diagnostic, Project};
 
-use crate::escape::{key, Reason, Store, Sym, Why};
+use crate::escape::{key, Destination, Reason, Site, Store, Sym, Why};
 use crate::{visit_exprs_mut, Function, Intrinsic, IrExprKind, Program};
 
 /// A heap allocation site: where it is, and what allocates there and why.
@@ -231,6 +231,8 @@ impl<'a> Report<'a> {
         let mut body = function.body.clone();
         let mut called = HashSet::new();
         let mut methods = Vec::new();
+        let mut values = Vec::new();
+        let forwards = |span: Span| matches!(&escapes.destination, Some(Destination { site: Site::Call(at), .. }) if *at == span);
         visit_exprs_mut(&mut body, &mut |expr| {
             let span = expr.span;
             let always = |what: &str| Some((span, what.to_string()));
@@ -256,11 +258,23 @@ impl<'a> Report<'a> {
                 }
                 IrExprKind::Method { item, type_args, .. } if self.value_receivers.contains(&key(item, type_args)) => {
                     methods.push((span, callable(item)));
+                    values.extend(self.destination(&key(item, type_args)).map(|name| (span, name)));
+                    None
+                }
+                IrExprKind::FuncRef { item, type_args } | IrExprKind::Method { item, type_args, .. } => {
+                    values.extend(self.destination(&key(item, type_args)).map(|name| (span, name)));
                     None
                 }
                 IrExprKind::Call { callee, .. } => {
                     called.insert(callee.span);
-                    None
+                    let built = callee_key(callee).and_then(|key| self.destination(&key));
+                    match built {
+                        Some(name) if !escapes.stack_results.contains(&span) && !forwards(span) => {
+                            let clause = self.clause(function, &Sym::Result(span), file, 0);
+                            Some((span, format!("the result of {name} is on the heap: {clause}")))
+                        }
+                        _ => None,
+                    }
                 }
                 IrExprKind::Binary { op: BinaryOp::Add, lhs, .. } if is_string(&lhs.ty) => {
                     always("string concatenation allocates the result")
@@ -295,7 +309,18 @@ impl<'a> Report<'a> {
                 sites.push((span, format!("binding {method} to a value copies the receiver to the heap")));
             }
         }
+        for (span, name) in values {
+            if !called.contains(&span) {
+                sites.push((span, format!("a call of {name} through a function value allocates its result on the heap")));
+            }
+        }
         sites
+    }
+
+    /// The name of the function `key` if it builds its result in a destination its caller provides.
+    fn destination(&self, key: &str) -> Option<String> {
+        let function = self.functions.get(key)?;
+        function.escapes.destination.as_ref().map(|_| callable(&function.item))
     }
 
     /// Why `sym` of `function` escapes, as a clause naming it: the reason found, and the
@@ -323,7 +348,7 @@ impl<'a> Report<'a> {
                 Sym::Upvalue(name) => format!("what {} points to", local(name)),
                 _ => "it".to_string(),
             },
-            Sym::Env(_) | Sym::Backing(_) => "it".to_string(),
+            Sym::Env(_) | Sym::Backing(_) | Sym::Result(_) => "it".to_string(),
         };
         format!("{subject} {}", self.predicate(function, reason, file, depth))
     }
@@ -395,6 +420,7 @@ impl<'a> Report<'a> {
             Why::Held(by) => {
                 let holder = match by {
                     Sym::Local(name) => local(name),
+                    Sym::Result(span) => format!("the result of the call at {}", locate(*span)),
                     _ => "storage".to_string(),
                 };
                 format!("is held in {holder}, and {}", self.clause(function, by, file, depth + 1))
@@ -456,4 +482,12 @@ fn callable(item: &Callable) -> String {
 
 fn is_string(ty: &Type) -> bool {
     matches!(ty, Type::Primitive(name) if name == "string")
+}
+
+/// The [`key`] of the function a call calls directly, if it does.
+fn callee_key(callee: &crate::IrExpr) -> Option<String> {
+    match &callee.kind {
+        IrExprKind::FuncRef { item, type_args } | IrExprKind::Method { item, type_args, .. } => Some(key(item, type_args)),
+        _ => None,
+    }
 }

@@ -10,7 +10,9 @@
 //! its arguments escape.
 //!
 //! Symbols: `Local(name)` is the storage of a variable, `Env(site)` a closure's environment,
-//! `Backing(site)` an array literal's elements, `Param(i)` the value a function was passed,
+//! `Backing(site)` an array literal's elements, `Result(site)` the storage a call's callee
+//! may make and return (holding whatever the callee may put in it from its arguments),
+//! `Param(i)` the value a function was passed,
 //! standing for whatever the caller passed, and in a lifted closure, `Upvalue(name)` the value
 //! the enclosing function gave the captured variable `name`. `Pointee(s)` is whatever can be
 //! reached through the value of such a symbol `s`.
@@ -29,6 +31,12 @@
 //! * A C function keeps no pointer it is passed (see the C interop rules), but may return one
 //!   derived from an argument.
 //!
+//! A variable that escapes only by being returned, declared outside any loop, and held by
+//! nothing else that escapes, is the function's *destination*: the caller passes storage
+//! for it, a slot in its own frame when the call's `Result` does not escape the caller, and
+//! null otherwise, when the function allocates it on the heap. A function whose
+//! result comes from such a call can pass its own destination on to it instead.
+//!
 //! Each escaping symbol keeps the first reason found for it, which the allocation report
 //! (`allocations.rs`) shows.
 
@@ -41,16 +49,34 @@ use cooper_frontend::types::{Type, TypeDefs};
 use crate::{rename, Access, Decision, Function, Intrinsic, IrExpr, IrExprKind, IrStmt, IrStmtKind};
 
 /// What the backend does with a function's allocations: the names of the variables that
-/// live on the heap, and the closure environments and array literals (by their span) that
-/// live in the frame. For the allocation report, also where each variable is declared and
-/// why each escaping symbol escapes.
+/// live on the heap, the closure environments and array literals (by their span) that
+/// live in the frame, the calls (by their span) whose result does not outlive the frame,
+/// which a callee with a destination builds there, and the function's own destination. For the allocation report, also where each variable is
+/// declared and why each escaping symbol escapes.
 #[derive(Debug, Clone, Default)]
 pub struct Escapes {
     pub heap_locals: HashSet<String>,
     pub stack_envs: HashSet<Span>,
     pub stack_arrays: HashSet<Span>,
+    pub stack_results: HashSet<Span>,
+    pub destination: Option<Destination>,
     pub(crate) declarations: HashMap<String, Span>,
     pub(crate) reasons: BTreeMap<Sym, Reason>,
+}
+
+/// The storage, of type `ty`, a function builds its result in when its caller provides it.
+#[derive(Debug, Clone)]
+pub struct Destination {
+    pub ty: Type,
+    pub site: Site,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Site {
+    /// The variable of this name.
+    Local(String),
+    /// The destination of the call at this span, which the function passes its own to.
+    Call(Span),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -62,6 +88,7 @@ pub(crate) enum Sym {
     Pointee(Box<Sym>),
     Env(Span),
     Backing(Span),
+    Result(Span),
 }
 
 type Set = BTreeSet<Sym>;
@@ -157,9 +184,52 @@ pub(crate) fn analyze(functions: &mut [Function], defs: &TypeDefs) {
             break;
         }
     }
-    for (function, result) in functions.iter_mut().zip(results) {
+    let destinations = destinations(functions, &results);
+    for (function, mut result) in functions.iter_mut().zip(results) {
+        let destination = destinations.get(&key(&function.item, &function.type_args)).cloned();
+        if let Some(Destination { site: Site::Local(name), .. }) = &destination {
+            result.escapes.heap_locals.remove(name);
+            result.escapes.declarations.remove(name);
+        }
+        result.escapes.destination = destination;
         function.escapes = result.escapes;
     }
+}
+
+/// Each function's destination, by [`key`]: its first candidate variable, or else a call
+/// it can pass its destination on to, whose callee has one. A closure has none, as it is
+/// called only through function values.
+fn destinations(functions: &[Function], results: &[Result_]) -> HashMap<String, Destination> {
+    let mut found: HashMap<String, Destination> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for (function, result) in functions.iter().zip(results) {
+            let key = key(&function.item, &function.type_args);
+            if function.env.is_some() || found.contains_key(&key) {
+                continue;
+            }
+            let chosen = result.candidates.iter().find_map(|candidate| match candidate {
+                Candidate::Local(name, ty) => Some(Destination { ty: ty.clone(), site: Site::Local(name.clone()) }),
+                Candidate::Call(span, callee) => {
+                    found.get(callee).map(|d| Destination { ty: d.ty.clone(), site: Site::Call(*span) })
+                }
+            });
+            if let Some(chosen) = chosen {
+                found.insert(key, chosen);
+                changed = true;
+            }
+        }
+        if !changed {
+            return found;
+        }
+    }
+}
+
+/// A symbol that could be the function's destination: a variable and its type, or a call
+/// and its callee.
+enum Candidate {
+    Local(String, Type),
+    Call(Span, String),
 }
 
 struct Result_ {
@@ -167,6 +237,8 @@ struct Result_ {
     escapes: Escapes,
     escaped: BTreeMap<Sym, Reason>,
     returned: BTreeMap<Sym, Reason>,
+    /// Variables first, in name order, then calls.
+    candidates: Vec<Candidate>,
 }
 
 struct Pass<'a> {
@@ -182,8 +254,13 @@ struct Pass<'a> {
     /// The loop nesting (a path of loop ids) each variable is declared at.
     declared: HashMap<String, HashSet<Vec<u32>>>,
     declarations: HashMap<String, Span>,
-    /// Where each environment and array literal is made.
+    /// Where each environment, array literal, and call result is made.
     made: HashMap<Sym, HashSet<Vec<u32>>>,
+    /// The type of each variable declared by `let` or `:=`.
+    types: HashMap<String, Type>,
+    /// Each call of a known function in one walk: its callee, by [`key`], and how many
+    /// calls have its span.
+    calls: HashMap<Span, (String, usize)>,
     /// The captured variables of this function, if it is a lifted closure.
     captured: HashSet<String>,
     path: Vec<u32>,
@@ -217,6 +294,8 @@ impl<'a> Pass<'a> {
             declared: HashMap::new(),
             declarations: HashMap::new(),
             made: HashMap::new(),
+            types: HashMap::new(),
+            calls: HashMap::new(),
             captured: function.env.iter().flatten().map(|p| p.name.clone()).collect(),
             path: Vec::new(),
             loops: 0,
@@ -232,6 +311,7 @@ impl<'a> Pass<'a> {
             self.changed = false;
             self.loops = 0;
             self.path.clear();
+            self.calls.clear();
             let function = self.function;
             for (index, param) in function.receiver.iter().chain(&function.params).enumerate() {
                 self.declare(&param.name, param.span);
@@ -299,7 +379,7 @@ impl<'a> Pass<'a> {
         let mut out = Set::new();
         for sym in set {
             match sym {
-                Sym::Local(_) | Sym::Env(_) | Sym::Backing(_) => out.extend(self.holding(sym)),
+                Sym::Local(_) | Sym::Env(_) | Sym::Backing(_) | Sym::Result(_) => out.extend(self.holding(sym)),
                 Sym::Param(_) | Sym::Upvalue(_) => {
                     out.insert(Sym::Pointee(Box::new(sym.clone())));
                 }
@@ -347,8 +427,9 @@ impl<'a> Pass<'a> {
 
     fn stmt(&mut self, stmt: &IrStmt) {
         match &stmt.kind {
-            IrStmtKind::Var { name, init, .. } => {
+            IrStmtKind::Var { name, ty, init } => {
                 self.declare(name, stmt.span);
+                self.types.insert(name.clone(), ty.clone());
                 if let Some(init) = init {
                     let value = self.eval(init);
                     self.add(name, value);
@@ -612,6 +693,7 @@ impl<'a> Pass<'a> {
             IrExprKind::Let { name, value } => {
                 let held = self.eval(value);
                 self.declare(name, expr.span);
+                self.types.insert(name.clone(), value.ty.clone());
                 self.add(name, held.clone());
                 held
             }
@@ -632,7 +714,7 @@ impl<'a> Pass<'a> {
                 self.bindings(tree, &held, expr.span);
                 self.eval_all(actions).into_iter().flatten().collect()
             }
-            IrExprKind::Call { callee, args } => self.call(callee, args),
+            IrExprKind::Call { callee, args } => self.call(callee, args, expr),
             IrExprKind::Intrinsic { op, args } => self.intrinsic(*op, args, expr),
         }
     }
@@ -646,7 +728,7 @@ impl<'a> Pass<'a> {
         self.eval(receiver)
     }
 
-    fn call(&mut self, callee: &IrExpr, args: &[IrExpr]) -> Set {
+    fn call(&mut self, callee: &IrExpr, args: &[IrExpr], call: &IrExpr) -> Set {
         let mut passed: Vec<Set> = Vec::new();
         let known = match &callee.kind {
             IrExprKind::FuncRef { item, type_args } => {
@@ -697,6 +779,14 @@ impl<'a> Pass<'a> {
             if flag(&summary.pointee_to_result) {
                 result.extend(self.deep(&self.load(set)));
             }
+        }
+        // The callee may also return storage it makes, holding what it was given.
+        if self.can_hold(&call.ty, &mut Vec::new()) {
+            let site = Sym::Result(call.span);
+            self.made.entry(site.clone()).or_default().insert(self.path.clone());
+            self.calls.entry(call.span).or_insert((known, 0)).1 += 1;
+            self.hold(site.clone(), result.clone());
+            result.insert(site);
         }
         result
     }
@@ -824,7 +914,7 @@ impl<'a> Pass<'a> {
             for sym in self.deep(&self.holding(&Sym::Local(name.clone()))) {
                 let made: HashSet<Vec<u32>> = match &sym {
                     Sym::Local(local) => self.declared.get(local).cloned().unwrap_or_default(),
-                    Sym::Env(_) | Sym::Backing(_) => self.made.get(&sym).cloned().unwrap_or_default(),
+                    Sym::Env(_) | Sym::Backing(_) | Sym::Result(_) => self.made.get(&sym).cloned().unwrap_or_default(),
                     Sym::Param(_) | Sym::Upvalue(_) | Sym::Pointee(_) => continue,
                 };
                 let unsafe_ = made.iter().any(|at| declared.iter().any(|holder| !holder.starts_with(at)));
@@ -836,6 +926,31 @@ impl<'a> Pass<'a> {
         let mut reasons = self.escaped.clone();
         extend(&mut reasons, self.returned.clone().into_iter().chain(outlived).collect());
         let escapes = |sym: &Sym| reasons.contains_key(sym);
+
+        // Storage that is only returned, made once per call, and held by nothing else that
+        // escapes, can be built in a destination.
+        let once = |made: Option<&HashSet<Vec<u32>>>| made.is_some_and(|m| m.len() == 1 && m.contains(&Vec::new()));
+        let candidate = |sym: &Sym| {
+            !self.escaped.contains_key(sym)
+                && reasons.keys().all(|other| other == sym || !self.holds.get(other).is_some_and(|held| held.contains(sym)))
+        };
+        let mut candidates = Vec::new();
+        for sym in self.returned.keys().filter(|sym| candidate(sym)) {
+            match sym {
+                Sym::Local(name) if once(self.declared.get(name)) => {
+                    if let Some(ty) = self.types.get(name).filter(|ty| !matches!(ty, Type::Unit)) {
+                        candidates.push(Candidate::Local(name.clone(), ty.clone()));
+                    }
+                }
+                Sym::Result(span) if once(self.made.get(sym)) => {
+                    if let Some((callee, 1)) = self.calls.get(span) {
+                        candidates.push(Candidate::Call(*span, callee.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        candidates.sort_by_key(|c| matches!(c, Candidate::Call(..)));
 
         let mut result = Escapes::default();
         for name in self.declared.keys() {
@@ -857,6 +972,9 @@ impl<'a> Pass<'a> {
                 Sym::Backing(span) => {
                     result.stack_arrays.insert(*span);
                 }
+                Sym::Result(span) => {
+                    result.stack_results.insert(*span);
+                }
                 _ => {}
             }
         }
@@ -869,6 +987,9 @@ impl<'a> Pass<'a> {
                     }
                     Sym::Backing(span) => {
                         result.stack_arrays.remove(span);
+                    }
+                    Sym::Result(span) => {
+                        result.stack_results.remove(span);
                     }
                     _ => {}
                 }
@@ -888,7 +1009,7 @@ impl<'a> Pass<'a> {
         }
         result.declarations = result.heap_locals.iter().map(|name| (name.clone(), self.declarations[name])).collect();
         result.reasons = reasons;
-        Result_ { summary, escapes: result, escaped: self.escaped.clone(), returned: self.returned.clone() }
+        Result_ { summary, escapes: result, escaped: self.escaped.clone(), returned: self.returned.clone(), candidates }
     }
 }
 

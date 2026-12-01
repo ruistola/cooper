@@ -110,12 +110,18 @@ pub fn emit(program: &Program, triple: &str, project: &Project, options: Options
             Some((mangle::symbol(&f.item, &f.type_args), receiver.ty.clone()))
         })
         .collect();
+    let destinations = program
+        .functions
+        .iter()
+        .filter_map(|f| Some((mangle::symbol(&f.item, &f.type_args), f.escapes.destination.as_ref()?.ty.clone())))
+        .collect();
     let mut module = Module {
         project,
         nil_panic: options.nil_panic,
         variadics: program.externs.iter().filter(|e| e.variadic).map(|e| (e.name.clone(), e.params.len())).collect(),
         defs: &program.defs,
         receivers,
+        destinations,
         declarations: BTreeSet::new(),
         strings: Vec::new(),
         types: BTreeMap::new(),
@@ -223,6 +229,9 @@ struct Module<'p> {
     /// Each method instance's symbol to its receiver's type, so a call site can pass
     /// the receiver by value or by address as the method expects.
     receivers: HashMap<String, Type>,
+    /// Each function instance's symbol to the type of the destination it takes, if it takes one (see
+    /// `cooper_ir::Destination`).
+    destinations: HashMap<String, Type>,
     declarations: BTreeSet<String>,
     strings: Vec<String>,
     /// Named struct type definitions, by name.
@@ -248,6 +257,11 @@ impl Module<'_> {
     /// Declare an external function (an LLVM intrinsic or a runtime function).
     fn declare(&mut self, declaration: &str) {
         self.declarations.insert(declaration.to_string());
+    }
+
+    /// The destination argument of a call to `symbol` that leaves the allocation to it: null, if it takes one.
+    fn null_destination(&self, symbol: &str) -> Vec<String> {
+        self.destinations.get(symbol).map(|_| "ptr null".to_string()).into_iter().collect()
     }
 
     /// A private, NUL-terminated string constant holding `text`, returning its name.

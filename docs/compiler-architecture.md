@@ -160,7 +160,14 @@ separately whether what it points to does, so that a call such as a pointer-rece
 its argument in the caller's frame even when the callee keeps something read through it. A
 closure's summary says the same of each captured variable, by position. Summaries are computed to
 a fixpoint over the whole program, so recursion is handled. A C function keeps no pointer it is
-passed, but may return one derived from an argument.
+passed, but may return one derived from an argument. A call's result may also be storage the callee
+made, holding what the callee was given, which the analysis models as a symbol per call site.
+A variable that escapes only by being returned, is declared outside any loop, and is held by nothing
+else that escapes, is the function's *destination* (`Escapes::destination`): the function takes a
+hidden first argument, `%dest`, and builds the variable there, or on the heap when it is null. A
+caller passes a slot in its frame when the call's result symbol does not escape it, and null
+otherwise; a function whose result is such a call's can pass its own `%dest` on instead. Thunks and
+C callbacks pass null.
 The analysis keeps the first reason it finds for each escaping symbol (returned, stored where, passed to
 which callee, captured by which closure), and `allocations.rs` turns those reasons, with the operations that
 always allocate, into the allocation report of `cooper check --allocations`

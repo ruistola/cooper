@@ -214,6 +214,10 @@ fn unguarded_stores(ir: &str) -> Vec<String> {
             if function.ends_with(".c.run") {
                 frame.insert("%frame".to_string());
             }
+            // A destination a function is passed is null or a slot in a caller's frame.
+            if line.contains("(ptr %dest") {
+                frame.insert("%dest".to_string());
+            }
             continue;
         }
         let line = line.trim();

@@ -19,13 +19,18 @@ impl Emitter<'_, '_> {
         }
         let mut operands = Vec::with_capacity(args.len() + 1);
         let target = match &callee.kind {
-            IrExprKind::FuncRef { item, type_args } => format!("@{}", mangle::symbol(item, type_args)),
+            IrExprKind::FuncRef { item, type_args } => {
+                let symbol = mangle::symbol(item, type_args);
+                self.destination_operand(&symbol, span, &mut operands);
+                format!("@{symbol}")
+            }
             IrExprKind::Method {
                 receiver,
                 item,
                 type_args,
             } => {
                 let symbol = mangle::symbol(item, type_args);
+                self.destination_operand(&symbol, span, &mut operands);
                 let wanted = self.module.receivers[&symbol].clone();
                 let value = self.receiver(receiver, &wanted)?;
                 operands.push(format!("{} {}", value.ty, value.operand));
@@ -55,6 +60,22 @@ impl Emitter<'_, '_> {
         }
         let operand = self.assign(&call);
         Ok(Some(Value { ty: ret, operand }))
+    }
+
+    /// The destination argument of the call at `span` to `symbol`, if it takes one: the one this function was
+    /// passed when it passes it on, a slot in this frame when the result does not outlive it, otherwise null, for
+    /// the callee to allocate on the heap.
+    fn destination_operand(&mut self, symbol: &str, span: Span, operands: &mut Vec<String>) {
+        let Some(ty) = self.module.destinations.get(symbol).cloned() else { return };
+        let operand = if self.destination == Some(Site::Call(span)) {
+            "%dest".to_string()
+        } else if self.stack_results.contains(&span) {
+            let llvm = self.module.llvm_type(&ty).ok().flatten().expect("a destination has storage");
+            self.stack_alloc(&llvm)
+        } else {
+            "null".to_string()
+        };
+        operands.push(format!("ptr {operand}"));
     }
 
     /// A call to the C function `name`. Each argument and the result cross as
@@ -198,7 +219,8 @@ impl Emitter<'_, '_> {
             args.push(format!("{llvm} %a{index}"));
             fields.push(llvm);
         }
-        let call = format!("call {ret} @{symbol}({})", args.join(", "));
+        let operands = [self.module.null_destination(&symbol), args.clone()].concat();
+        let call = format!("call {ret} @{symbol}({})", operands.join(", "));
         let result = fields.len();
         if ret != "void" {
             fields.push(ret.clone());
@@ -356,7 +378,7 @@ impl Emitter<'_, '_> {
         }
         let ret = self.signature_type(return_type, span)?;
         let mut params = vec!["ptr %env".to_string()];
-        let mut args = Vec::new();
+        let mut args = self.module.null_destination(symbol);
         let mut body = String::new();
         match receiver {
             Some(Type::Pointer(_)) => args.push("ptr %env".to_string()),

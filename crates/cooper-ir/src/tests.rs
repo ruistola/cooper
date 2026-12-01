@@ -694,31 +694,32 @@ fn a_negative_literal_lowers_to_a_typed_negation() {
 
 // --- escape analysis ---
 
-/// The variables each function of a program keeps on the heap, and how many closure
-/// environments and array literals stay in the frame, by function name. `main` is the root.
-fn escapes_of(source: &str) -> std::collections::HashMap<String, (Vec<String>, usize, usize)> {
+/// What escape analysis decides for each function of a program, by function name. `main` is the root.
+fn escapes_of(source: &str) -> std::collections::HashMap<String, Escapes> {
     let (decls, globals, checked) = check(source);
     let functions = lower_module("main", &decls, &globals, &checked).expect("program lowers");
     let roots: Vec<Callable> = functions.iter().map(|f| f.item.clone()).filter(|i| !matches!(i, Callable::Closure { .. })).collect();
     let mut functions = monomorphize_from(&functions, &roots).expect("program monomorphizes");
     escape::analyze(&mut functions, &Default::default());
     functions
-        .iter()
+        .into_iter()
         .map(|f| {
             let name = match &f.item {
                 Callable::Func { name, .. } | Callable::Method { name, .. } => name.clone(),
                 Callable::Closure { index, .. } => format!("closure{index}"),
                 _ => "other".to_string(),
             };
-            let mut heap: Vec<String> = f.escapes.heap_locals.iter().cloned().collect();
-            heap.sort();
-            (name, (heap, f.escapes.stack_envs.len(), f.escapes.stack_arrays.len()))
+            (name, f.escapes)
         })
         .collect()
 }
 
+/// The variables a function of a program keeps on the heap, in name order.
 fn heap(source: &str, function: &str) -> Vec<String> {
-    escapes_of(source).remove(function).unwrap_or_else(|| panic!("no function {function}")).0
+    let escapes = escapes_of(source).remove(function).unwrap_or_else(|| panic!("no function {function}"));
+    let mut heap: Vec<String> = escapes.heap_locals.into_iter().collect();
+    heap.sort();
+    heap
 }
 
 const POINT: &str = "struct Point { x: i32 }\n(p: Point^) func bump() { p.x += 1 }\nfunc read(p: Point^): i32 { return p.x }\nfunc keep(p: Point^): Point^ { return p }\n";
@@ -730,14 +731,37 @@ fn an_address_used_only_for_a_call_that_keeps_nothing_stays_in_the_frame() {
 }
 
 #[test]
-fn an_address_that_is_returned_or_stored_escapes() {
-    let returned = format!("{POINT}func f(): Point^ {{ let a: Point\n return &a }}\nfunc main() {{ f() }}");
-    assert_eq!(heap(&returned, "f"), ["a"]);
+fn an_address_that_is_stored_or_returned_through_a_callee_escapes() {
     // A callee that returns its parameter returns the caller's variable too.
     let through = format!("{POINT}func f(): Point^ {{ let a: Point\n return keep(&a) }}\nfunc main() {{ f() }}");
     assert_eq!(heap(&through, "f"), ["a"]);
     let stored = format!("{POINT}struct Holder {{ p: Point^ }}\nfunc f(h: Holder^) {{ let a: Point\n h.p = &a }}\nfunc main() {{ f(nil) }}");
     assert_eq!(heap(&stored, "f"), ["a"]);
+}
+
+#[test]
+fn a_variable_that_is_only_returned_is_built_in_storage_its_caller_provides() {
+    let source = format!(
+        "{POINT}let kept: Point^\nfunc make(): Point^ {{ let a: Point\n return &a }}\nfunc wrap(): Point^ {{ return make() }}\n\
+         func main() {{ read(wrap())\n kept = make() }}"
+    );
+    let found = escapes_of(&source);
+    let site = |name: &str| found[name].destination.as_ref().map(|d| d.site.clone());
+    assert_eq!(site("make"), Some(Site::Local("a".to_string())));
+    assert!(found["make"].heap_locals.is_empty());
+    // `wrap` passes its destination on to `make`.
+    assert!(matches!(site("wrap"), Some(Site::Call(_))));
+    // The result of `wrap` stays in `main`'s frame; the one of `make` it keeps does not.
+    assert_eq!(found["main"].stack_results.len(), 1);
+}
+
+#[test]
+fn what_a_callee_stores_in_storage_it_returns_escapes_with_that_storage() {
+    let source = format!(
+        "{POINT}struct Box {{ p: Point^ }}\nlet kept: Point^\nfunc wrap(p: Point^): Box^ {{ let b: Box\n b.p = p\n return &b }}\n\
+         func main() {{ let a: Point\n w := wrap(&a)\n kept = w.p }}"
+    );
+    assert_eq!(heap(&source, "main"), ["a"]);
 }
 
 #[test]
@@ -763,12 +787,11 @@ fn variables_of_one_name_are_decided_apart() {
 fn a_closure_that_is_only_called_keeps_its_environment_and_variables_in_the_frame() {
     let local = "func main() { n := 0\n add := func() { n += 1 }\n add()\n add() }";
     let found = escapes_of(local);
-    assert!(found["main"].0.is_empty());
-    assert_eq!(found["main"].1, 1);
+    assert!(found["main"].heap_locals.is_empty());
+    assert_eq!(found["main"].stack_envs.len(), 1);
     let escaping = "func make(): func(): i32 { n := 0\n return func(): i32 { n += 1\n return n } }\nfunc main() { make() }";
-    let found = escapes_of(escaping);
-    assert_eq!(found["make"].0, ["n"]);
-    assert_eq!(found["make"].1, 0);
+    assert_eq!(heap(escaping, "make"), ["n"]);
+    assert!(escapes_of(escaping)["make"].stack_envs.is_empty());
 }
 
 #[test]
@@ -781,8 +804,8 @@ fn a_closure_made_in_a_loop_and_kept_outside_it_escapes() {
 
 #[test]
 fn a_slice_of_a_static_array_follows_the_same_rules() {
-    let returned = "func f(): i32[] { let a: i32[3]\n return a[..] }\nfunc main() { f() }";
-    assert_eq!(heap(returned, "f"), ["a"]);
+    let stored = "let kept: i32[]\nfunc f() { let a: i32[3]\n kept = a[..] }\nfunc main() { f() }";
+    assert_eq!(heap(stored, "f"), ["a"]);
     let local = "func main() { let a: i32[3]\n s := a[..]\n s[0] = 1 }";
     assert!(heap(local, "main").is_empty());
 }
@@ -791,12 +814,11 @@ fn a_slice_of_a_static_array_follows_the_same_rules() {
 fn array_literals_and_their_elements_stay_in_the_frame_until_they_are_kept() {
     let local = "func main() { a := 1\n xs := [&a, nil]\n p := xs[0]\n xs[1] = nil }";
     let found = escapes_of(local);
-    assert!(found["main"].0.is_empty());
-    assert_eq!(found["main"].2, 1);
+    assert!(found["main"].heap_locals.is_empty());
+    assert_eq!(found["main"].stack_arrays.len(), 1);
     let returned = "func f(): (i32^)[] { a := 1\n return [&a] }\nfunc main() { f() }";
-    let found = escapes_of(returned);
-    assert_eq!(found["f"].0, ["a"]);
-    assert_eq!(found["f"].2, 0);
+    assert_eq!(heap(returned, "f"), ["a"]);
+    assert!(escapes_of(returned)["f"].stack_arrays.is_empty());
 }
 
 // --- allocation report ---
@@ -837,11 +859,12 @@ func main() {
     xs.push(f())
     words := [\"a\", \"b\"]
     io.println(\"{origin().x} {words[0]} {counter()()}\")
+    keep = origin()
+    make := origin
 }";
     assert_eq!(
         report(source),
         [
-            "6:5: `p` is on the heap: `&p` is returned at 7:5",
             "11:5: `n` is on the heap: it is captured by the function literal at 12:12, which is returned at 12:5",
             "12:12: the environment of the function literal is on the heap: it is returned at 12:5",
             "15:5: `a` is on the heap: `&a` is passed to `remember` at 16:5, where `p` is stored in a module-level variable at 9:28",
@@ -849,6 +872,8 @@ func main() {
             "19:5: `push` allocates when the array grows",
             "21:16: conversion to `string` allocates the text",
             "21:16: string concatenation allocates the result",
+            "22:12: the result of `origin` is on the heap: it is stored in a module-level variable at 22:5",
+            "23:13: a call of `origin` through a function value allocates its result on the heap",
         ]
     );
 }

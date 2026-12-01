@@ -1,0 +1,108 @@
+# Constructors whose results stay with the caller: vector math through functions that return a fresh
+# `Vec3^`, and a lexer whose `next` returns a fresh `Token^` that the loop reads and drops.
+use {
+    std.io,
+    std.strings,
+}
+
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+func vec(x: f64, y: f64, z: f64): Vec3^ {
+    let v: Vec3
+    v.x = x
+    v.y = y
+    v.z = z
+    return &v
+}
+
+func add(a: Vec3^, b: Vec3^): Vec3^ {
+    return vec(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+func scale(a: Vec3^, k: f64): Vec3^ {
+    return vec(a.x * k, a.y * k, a.z * k)
+}
+
+func cross(a: Vec3^, b: Vec3^): Vec3^ {
+    return vec(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+func dot(a: Vec3^, b: Vec3^): f64 {
+    return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+struct Token {
+    kind: i32,
+    start: i64,
+    end: i64,
+    value: i64,
+}
+
+struct Lexer {
+    text: string,
+    at: i64,
+}
+
+func isDigit(b: u8): bool {
+    return b >= 48 and b <= 57
+}
+
+func isLetter(b: u8): bool {
+    return b >= 97 and b <= 122
+}
+
+# Kinds: 0 the end, 1 a number, 2 a name, 3 punctuation.
+(l: Lexer^) func next(): Token^ {
+    n := i64(l.text.length())
+    while l.at < n and l.text.byteAt(l.at) == 32 do l.at += 1
+    let t: Token
+    t.start = l.at
+    if l.at >= n then return &t
+    b := l.text.byteAt(l.at)
+    if isDigit(b) then {
+        t.kind = 1
+        while l.at < n and isDigit(l.text.byteAt(l.at)) do {
+            t.value = t.value * 10 + i64(l.text.byteAt(l.at) - 48)
+            l.at += 1
+        }
+    } else if isLetter(b) then {
+        t.kind = 2
+        while l.at < n and isLetter(l.text.byteAt(l.at)) do l.at += 1
+    } else {
+        t.kind = 3
+        l.at += 1
+    }
+    t.end = l.at
+    return &t
+}
+
+func main() {
+    sum := 0.0
+    for i in 0..20000000 do {
+        p := vec(f64(i % 100), 1.0, 2.0)
+        q := add(p, scale(p, 0.5))
+        sum += dot(cross(p, q), q) + dot(p, q)
+    }
+    io.println("vectors: {sum}")
+
+    let builder: strings.Builder
+    for i in 0..100000 do builder.write("let x{i % 7} = {i} * (y + {i % 13}); ")
+    text := builder.build()
+    counts := [0, 0, 0, 0]
+    total := 0
+    for round in 0..20 do {
+        lexer := Lexer{text: text, at: 0}
+        loop := true
+        while loop do {
+            t := lexer.next()
+            counts[t.kind] += 1
+            total += t.value + t.end - t.start
+            loop = t.kind != 0
+        }
+    }
+    io.println("tokens: {counts[1]} numbers, {counts[2]} names, {counts[3]} punctuation, {total}")
+}

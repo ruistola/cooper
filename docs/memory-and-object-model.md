@@ -17,7 +17,10 @@ let line: Point[]     # contiguous Points
 
 Storage location is not part of a type. Escape analysis, modelled on Go's, places a value on
 the (green-thread) stack when its lifetime is bounded by its scope, and on the heap only when
-it must outlive it; keeping as much as possible on the stack is a goal. A tracing garbage
+it must outlive it; keeping as much as possible on the stack is a goal. A function that returns
+the address of a variable it made builds that variable in storage its caller provides: in the
+caller's frame when the caller does not keep the result past its own frame, otherwise on the heap.
+A tracing garbage
 collector, modelled on Go's Green Tea collector, reclaims heap memory; there is no manual
 free. The collector does not relocate objects, and it resolves an interior address to its
 containing allocation through span metadata. `cooper check --allocations` lists what a program puts on the

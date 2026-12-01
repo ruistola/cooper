@@ -30,7 +30,7 @@ use cooper_frontend::diag::Span;
 use cooper_frontend::types::Type;
 use cooper_ir::{
     Access, Binder, Decision, Function, Intrinsic, IrExpr, IrExprKind, IrStmt, IrStmtKind,
-    MatchBinding, Test,
+    MatchBinding, Site, Test,
 };
 
 use crate::layout::{Scalar, ARRAY, FUNC_VALUE, STRING};
@@ -67,12 +67,17 @@ pub(crate) fn emit(module: &mut Module, function: &Function) -> Result<String, C
         heap: HashSet::new(),
         stack_envs: HashSet::new(),
         stack_arrays: HashSet::new(),
+        stack_results: function.escapes.stack_results.clone(),
+        destination: function.escapes.destination.as_ref().map(|d| d.site.clone()),
     };
     emitter.heap = function.escapes.heap_locals.clone();
     emitter.stack_envs = function.escapes.stack_envs.clone();
     emitter.stack_arrays = function.escapes.stack_arrays.clone();
     let ret = emitter.signature_type(&function.return_type, function.span)?;
     let mut params = Vec::new();
+    if emitter.destination.is_some() {
+        params.push("ptr %dest".to_string());
+    }
     if let Some(env) = &function.env {
         // A lifted literal takes the function-value environment: a pointer to each
         // captured variable's storage, which the body uses as that variable's place.
@@ -177,6 +182,10 @@ struct Emitter<'m, 'p> {
     /// The closure environments and array literals (by span) kept in the frame.
     stack_envs: HashSet<Span>,
     stack_arrays: HashSet<Span>,
+    /// The calls (by span) whose callee's destination is a slot in this frame.
+    stack_results: HashSet<Span>,
+    /// What this function builds in the destination its caller passes as `%dest`, if it takes one.
+    destination: Option<Site>,
 }
 
 impl Emitter<'_, '_> {
@@ -302,11 +311,38 @@ impl Emitter<'_, '_> {
 
     /// Declare a new local named `name` in the innermost scope, shadowing any outer one, holding `value`.
     fn bind(&mut self, name: &str, ty: &Type, value: Option<&Value>, span: Span) -> Result<(), CodegenError> {
+        if self.destination.as_ref().is_some_and(|site| matches!(site, Site::Local(local) if local == name)) {
+            return self.bind_destination(name, ty, value, span);
+        }
         let slot = self.slot(Some(name), ty, span)?;
         // A heap local's storage was just allocated, with no safe point since, so the store that initializes it
         // needs no write barrier: it overwrites nothing, and an object allocated during marking is marked.
         self.store(&Place { local: true, ..slot.clone() }, value);
         self.scopes.last_mut().expect("a function body has a scope").insert(name.to_string(), slot);
+        Ok(())
+    }
+
+    /// Bind the local this function builds its result in: in `%dest`, a slot in a caller's frame, or on the heap
+    /// when the caller passed null. Either way the initializing store needs no write barrier, as for [`bind`].
+    fn bind_destination(&mut self, name: &str, ty: &Type, value: Option<&Value>, span: Span) -> Result<(), CodegenError> {
+        let llvm = self.value_type(ty, span)?.expect("a destination has storage");
+        let passed = self.assign("icmp ne ptr %dest, null");
+        let [frame, heap, join] = ["given", "alloc", "bound"].map(|label| self.fresh(label));
+        self.terminate(&format!("br i1 {passed}, label %{frame}, label %{heap}"));
+        self.start_block(&frame);
+        let mut place = Place { ptr: "%dest".to_string(), ty: ty.clone(), llvm: Some(llvm.clone()), nullable: false, local: true };
+        self.store(&place, value);
+        let given = self.current.clone();
+        self.terminate(&format!("br label %{join}"));
+        self.start_block(&heap);
+        let desc = self.module.type_descriptor(ty);
+        let fresh = self.heap_alloc(&llvm, desc.as_deref());
+        self.store(&Place { ptr: fresh.clone(), ..place.clone() }, value);
+        let allocated = self.current.clone();
+        self.start_block(&join);
+        place.ptr = self.assign(&format!("phi ptr [ %dest, %{given} ], [ {fresh}, %{allocated} ]"));
+        place.local = false;
+        self.scopes.last_mut().expect("a function body has a scope").insert(name.to_string(), place);
         Ok(())
     }
 

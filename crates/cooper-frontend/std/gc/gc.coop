@@ -1,6 +1,6 @@
 # The standard `gc` module: control of the garbage collector from the program, after Go's `runtime.GC` and
 # `debug.SetGCPercent`. A game, for one, can turn automatic collection off during a level and collect at a
-# transition. The collector and its pacing are described in docs/garbage-collector.md.
+# transition. The collector and its pacing are described in docs/runtime.md.
 
 extern func cooper_gc_collect()
 extern func cooper_gc_set_growth(percent: i64): i64

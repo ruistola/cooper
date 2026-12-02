@@ -10,7 +10,7 @@ resemblances mislead. Keywords delimit headers and bodies (`if … then`, `while
 `match … with`), and curly braces mean a block of several statements or a data declaration,
 never a single branch. `cooper run file.coop` builds and runs a file, `cooper check`
 only reports diagnostics, and `cooper test dir` runs the tests of a project
-([Testing](./testing.md)).
+([Testing](./modules-and-projects.md#tests)).
 
 ## Not Rust, not Go
 
@@ -120,17 +120,17 @@ kind := match n with {               # integer, bool, tuple, struct, or sum-type
 ## Lexical structure
 
 * Comments run from `#` to the end of the line, and need a space after the `#`: `#name` is a
-  directive ([Syntax Fundamentals](./syntax-fundamentals.md#directives)): `#private`, `#local`, or
+  directive ([Syntax](./syntax.md#comments-documentation-directives)): `#private`, `#local`, or
   `#noalloc`. Source is UTF-8; only comments, strings, and
   char literals (`'x'`, `'\n'`, `'\u{1F600}'`) may hold non-ASCII text.
 * Identifiers are `[A-Za-z_][A-Za-z0-9_]*`. Types are PascalCase, constants are
   SCREAMING_SNAKE_CASE, and everything else is camelCase. Casing matters to the compiler only in patterns (below).
 * A final parameter `vals: ...T` receives its arguments as a `T[]`; `f(xs...)` passes an array
-  as them ([Methods and Functions](./methods-and-functions.md#variadic-parameters)).
+  as them ([Functions](./functions.md#variadic-parameters)).
 * Reserved words: `and as break const continue defer do else extern false for func if in is let match nil or
   repeat return struct then thread true type union until use while with xor`.
 * `thread f(args)` starts a green thread running the call and gives its `Thread` handle ([Concurrency](./concurrency.md)).
-* `type Name = T` names a type, transparently ([Syntax Fundamentals](./syntax-fundamentals.md#type-aliases)). A comment block directly above a declaration is its documentation.
+* `type Name = T` names a type, transparently ([Syntax](./syntax.md#type-aliases)). A comment block directly above a declaration is its documentation.
 * Numbers: `42`, `1_000`, `0xFF`, `0b1010`, `3.14`, `1e9`, `2.5e-3`. A float needs digits on
   both sides of the point. Strings are `"…"` with the escapes `\n \t \r \0 \\ \" \' \{`, and interpolate:
   `"X is {x}"` formats any expression in braces.
@@ -237,7 +237,7 @@ level-7 comparisons is a chain instead (`a <= x < b`).
 `!`, `and`, `or`, and `xor` are logical on `bool` and bitwise on integers; only the logical
 `and` and `or` short-circuit, and `xor` and the bitwise operators evaluate both operands.
 Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no parentheses
-([why](./syntax-fundamentals.md#logical-and-bitwise-operators)).
+([why](./syntax.md#operators)).
 
 ## Types
 
@@ -246,7 +246,7 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
   copied value; `a[..]` slices it to a `T[]`), pointer `T^`, function `func(A, B): R`.
 * Declared types are nominal: `struct` and `union`, optionally generic (`Box T`, `Result T E`).
 * There is no implicit numeric conversion. Arithmetic needs both operands to share one type,
-  and a literal takes the type its uses give it ([Numeric Types](./numeric-types.md)).
+  and a literal takes the type its uses give it ([Numeric Types](./types.md#numeric-types)).
 
 ## Behaviors worth remembering
 
@@ -262,35 +262,16 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
   expression, and ending it with `;` makes it unit. `main` is `func main()` or
   `func main(): i32`, whose result is the exit status.
 * `match` must be exhaustive: name every variant, or end with `_` or a binding.
-* A module-level variable is declared `let name: Type = value`; the annotation is required
-  and the initializer optional (the zero value otherwise). It is mutable, and `&name` is
-  its address. A module's initializers run depth-first before `main`: those of the modules it
-  uses first, then its own in declaration order, except that a variable is initialized after
-  every variable its initializer reaches, directly or through the functions it calls. An
-  initializer that reaches its own variable is an error. Another module's variable is reached
-  as `module.name`.
-* `const BUF_SIZE: i64 = 4 * 1024` is a constant: a typed value computed at compile time, not a
-  variable. It is declared at module level, or in a body, where it is scoped like a variable. Its
-  initializer uses literals, operators, numeric conversions, and other constants (`module.NAME`
-  too), and overflow there is a compile error. A constant is a number, `bool`, `char`, or
-  `string`, cannot be assigned or have its address taken, and may give a static array's length
-  or, if an integer, char, or `bool`, be a pattern.
-* `value is pattern` is a `bool`: whether the value matches, as `match value with { pattern =>
-  true; _ => false }` would say. The names the pattern binds are in scope where the test is
-  known to have held: the `then` branch of an `if`, the body of a `while`, and the operands of
-  `and` to its right (`if foo is Some(x) and x > 5 then use(x)`). Nowhere else: `or` and `!`
-  bind nothing, so `x` is undefined in `foo is Some(x) or x > 5`, and `until` and the
-  post-test loops have no body that runs on success. The pattern is a single pattern, as in
-  `match`; for several alternatives or any larger logic, write a `match`. A pattern that
-  matches everything (`foo is x`, which a mistyped variant name becomes) is an error.
-* To leave early on a failed step, `return` (or `break`, `continue`) may be the arm of a
-  `match` or the `else` of an `if` expression, and it fits any type. There is no `?`
-  operator; an error can be given context on the way out:
-  `x := if m is Some(x) then x else return None`, or
-  `v := match step() with { Ok(v) => v; Err(err) => return Err("step: {err}") }`. Checks
-  that should fail as one, such as a login that must not reveal whether the user or the
-  password was wrong, share one `else`: `user := if findUser(name) is Some(user) and
-  passwordMatches(user, password) then user else return Err(LoginFailed)`.
+* A module-level variable is `let name: Type = value`, with the type required. Initializers run
+  before `main`, dependencies first ([Bindings](./syntax.md#bindings)).
+* `const BUF_SIZE: i64 = 4 * 1024` is a typed value computed at compile time, at module level or
+  in a body ([Constants](./syntax.md#constants)).
+* `value is pattern` is a `bool`. Its bindings are in scope only where the test held: the `then`
+  branch, a `while` body, and the right operands of `and` (`if foo is Some(x) and x > 5 then
+  use(x)`); `or` and `!` bind nothing ([Testing one pattern](./sum-types.md#testing-one-pattern)).
+* There is no `?`. A `return`, `break`, or `continue` fits any type, so it can be a `match` arm or
+  an `else`: `x := if m is Some(x) then x else return None`, or
+  `v := match step() with { Ok(v) => v; Err(err) => return Err("step: {err}") }`.
 * A method name may not collide with a field name, functions are never overloaded, and a
   module's top-level names share one unordered namespace across its files.
 * `==` works on comparable types only: not function types, arrays (static ones included), or
@@ -300,24 +281,16 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
   each pass's loop variable, is a fresh variable, so a closure made in a loop keeps its own.
 * `for r in s` and `for (i, r) in s` iterate a string by char and byte offset.
 * A `string` is an immutable, always valid UTF-8 byte buffer: `s.length()` is its size in
-  bytes, `s.byteAt(i)` the byte at an offset (a `u8`), and `s[lo..hi]` (also `..=`, `s[lo..]`,
-  `s[..hi]`) a view of those bytes. Offsets panic when out of range or inside a char, so a
-  slice never splits a character. Bytes from C that are not valid UTF-8 become U+FFFD.
-* More methods of `string` (`contains`, `split`, `trim`, `replace`, `parseInt`, …) come from
-  `std.strings`, those of arrays (`contains`, `find`, `map`, `filter`, `reduce`, `sort`, `sortBy`, …)
-  from `std.arrays`, those of `char` (`isAsciiDigit`, …) from `std.chars`, and the checked
-  conversions of the numeric types (`n.toU8()`, `f.toI32()`, `n.toChar()`, each a `Maybe`)
-  from `std.math`, all in scope everywhere
-  ([Methods and Functions](./methods-and-functions.md#methods-of-built-in-types)). `std.math`
-  also has the generic math functions (`math.min`, `math.abs`, `math.sqrt`, …) and constants
-  (`math.PI`) ([Numeric Types](./numeric-types.md#math-functions)).
-* Output goes through `std.io` (`io.print` and `io.println`, each taking a `string`), and
-  `string(x)` formats any value: `Point{x: 1, y: 2}`, `[1, 2]`, `Some("a")`. Every string
-  literal interpolates the same formatting: `io.println("p is {p}")`, or positionally,
-  `io.println("p is {}", p)` (also `fmt.format`). `fmt.list(xs, show)` formats an array
-  of values that a function shows ([Type System](./type-system.md#formatting)). C functions
-  are declared `extern func`, and strings convert to and from C with `ffi.CString(s)` and
-  `string(c)` ([C Interop](./c-interop.md)).
+  bytes, `s.byteAt(i)` a `u8`, and `s[lo..hi]` a view of those bytes. Offsets panic when out of
+  range or inside a char ([Strings and chars](./memory.md#strings-and-chars)).
+* Methods of `string`, arrays, `char`, and the numeric types (`s.split`, `xs.map`, `n.toU8()`, …)
+  come from the standard library and are in scope everywhere
+  ([Methods of built-in types](./functions.md#methods-of-built-in-types)). `std.math` has
+  `math.min`, `math.sqrt`, `math.PI`, and the rest ([`std.math`](./types.md#stdmath)).
+* Output goes through `std.io` (`io.print`, `io.println`, each taking a `string`). `string(x)`
+  formats any value (`Point{x: 1, y: 2}`, `[1, 2]`, `Some("a")`), as does every interpolation
+  hole; `io.println("p is {}", p)` fills holes positionally ([Formatting](./types.md#formatting)).
+  C functions are declared `extern func` ([C Interop](./c-interop.md)).
 
 ## Not implemented yet
 
@@ -327,9 +300,7 @@ These are designed or reserved but rejected today. Do not write them:
 
 ## Where to read more
 
-[Syntax Fundamentals](./syntax-fundamentals.md), [Control Flow](./control-flow.md),
-[Methods and Functions](./methods-and-functions.md), [Sum Types](./sum-types.md),
-[Generics](./generics.md), [Numeric Types](./numeric-types.md),
-[Modules and Projects](./modules-and-projects.md), [Type System](./type-system.md),
-[Memory and the Object Model](./memory-and-object-model.md),
-[Polymorphism](./polymorphism.md), and [C Interop](./c-interop.md).
+[Syntax](./syntax.md), [Types](./types.md), [Sum Types](./sum-types.md),
+[Functions](./functions.md), [Values and Memory](./memory.md),
+[Modules and Projects](./modules-and-projects.md), [Concurrency](./concurrency.md), and
+[C Interop](./c-interop.md).

@@ -97,7 +97,7 @@ impl Module<'_> {
             Type::Unit => Layout { size: 0, align: 1, ..Layout::default() },
             Type::Primitive(name) if name == "string" => Layout::pointers(1).then_scalar(8),
             Type::Primitive(name) if name == "bool" => Layout::scalar(1),
-            Type::Primitive(name) if name == "rune" => Layout::scalar(4),
+            Type::Primitive(name) if name == "char" => Layout::scalar(4),
             Type::Primitive(name) if is_integer_name(name) => Layout::scalar(integer_bits(name) as usize / 8),
             Type::Primitive(name) if is_float_name(name) => Layout::scalar(if name == "f32" { 4 } else { 8 }),
             Type::Primitive(_) => Layout::scalar(8),

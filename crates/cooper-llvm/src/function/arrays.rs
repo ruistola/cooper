@@ -58,12 +58,12 @@ impl Emitter<'_, '_> {
         self.panic_if(&past_end, "slice bounds out of range", span);
         let reversed = self.assign(&format!("icmp ugt i64 {start}, {end}"));
         self.panic_if(&reversed, "slice bounds out of range", span);
-        // A string stays valid UTF-8, so both ends must start a rune (or be the end).
-        self.module.declare("declare i32 @cooper_rune_boundary(ptr, i64, i64)");
+        // A string stays valid UTF-8, so both ends must start a char (or be the end).
+        self.module.declare("declare i32 @cooper_char_boundary(ptr, i64, i64)");
         for offset in [&start, &end] {
-            let on = self.assign(&format!("call i32 @cooper_rune_boundary(ptr {data}, i64 {length}, i64 {offset})"));
+            let on = self.assign(&format!("call i32 @cooper_char_boundary(ptr {data}, i64 {length}, i64 {offset})"));
             let off = self.assign(&format!("icmp eq i32 {on}, 0"));
-            self.panic_if(&off, "slice offset is not on a rune boundary", span);
+            self.panic_if(&off, "slice offset is not on a char boundary", span);
         }
         let count = self.assign(&format!("sub i64 {end}, {start}"));
         let first = self.assign(&format!("getelementptr i8, ptr {data}, i64 {start}"));

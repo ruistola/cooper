@@ -60,7 +60,7 @@ impl<'g> TypeChecker<'g> {
         }
         match &ty {
             Type::Union { .. } | Type::Struct { .. } | Type::Tuple(_) => Some(ty),
-            Type::Primitive(n) if n == "bool" || n == "rune" || is_integer_name(n) => Some(ty),
+            Type::Primitive(n) if n == "bool" || n == "char" || is_integer_name(n) => Some(ty),
             _ => {
                 self.err(
                     span,
@@ -82,7 +82,7 @@ impl<'g> TypeChecker<'g> {
         if let PatternKind::Variant { type_name: None, variant, binders } = &pattern.kind {
             if let (true, Some(constant)) = (binders.is_empty(), self.constant_named(variant)) {
                 if !matches!(constant.value, ConstValue::Int(_) | ConstValue::Bool(_)) {
-                    let message = format!("a constant pattern is an integer, rune, or bool, but {variant} is {}", constant.ty);
+                    let message = format!("a constant pattern is an integer, char, or bool, but {variant} is {}", constant.ty);
                     self.err(pattern.span, message);
                 } else if self.infer.unify(ty, &constant.ty).is_err() {
                     let shown = self.shown_type(ty);
@@ -121,10 +121,10 @@ impl<'g> TypeChecker<'g> {
                     self.err(pattern.span, format!("boolean pattern cannot match a value of type {shown}"));
                 }
             }
-            PatternKind::Rune(_) => {
-                if self.infer.unify(ty, &Type::Primitive("rune".to_string())).is_err() {
+            PatternKind::Char(_) => {
+                if self.infer.unify(ty, &Type::Primitive("char".to_string())).is_err() {
                     let shown = self.shown_type(ty);
-                    self.err(pattern.span, format!("rune pattern cannot match a value of type {shown}"));
+                    self.err(pattern.span, format!("char pattern cannot match a value of type {shown}"));
                 }
             }
             PatternKind::Int { negative, magnitude } => {
@@ -412,7 +412,7 @@ fn arm_cover(pattern: &Pattern) -> ArmCover {
         PatternKind::Wildcard | PatternKind::Binding(_) => ArmCover::Wildcard,
         PatternKind::Variant { variant, .. } => ArmCover::Variant(variant.clone()),
         PatternKind::Bool(b) => ArmCover::Bool(*b),
-        PatternKind::Int { .. } | PatternKind::Rune(_) => ArmCover::Other,
+        PatternKind::Int { .. } | PatternKind::Char(_) => ArmCover::Other,
         PatternKind::Tuple(_) | PatternKind::Struct { .. } => {
             if is_irrefutable(pattern) {
                 ArmCover::Wildcard
@@ -432,6 +432,6 @@ fn is_irrefutable(pattern: &Pattern) -> bool {
         PatternKind::Struct { fields, .. } => {
             fields.iter().all(|f| is_irrefutable(&f.pattern))
         }
-        PatternKind::Variant { .. } | PatternKind::Bool(_) | PatternKind::Int { .. } | PatternKind::Rune(_) => false,
+        PatternKind::Variant { .. } | PatternKind::Bool(_) | PatternKind::Int { .. } | PatternKind::Char(_) => false,
     }
 }

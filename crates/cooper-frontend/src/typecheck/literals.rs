@@ -146,9 +146,9 @@ fn unicode_escape(chars: &mut std::str::Chars) -> Result<char, String> {
     Err(format!("\\u{{{digits}"))
 }
 
-/// The scalar value a rune literal (quotes included) denotes. On failure, the unknown
+/// The scalar value a char literal (quotes included) denotes. On failure, the unknown
 /// escape as written.
-pub fn decode_rune_literal(text: &str) -> Result<char, String> {
+pub fn decode_char_literal(text: &str) -> Result<char, String> {
     let inner = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')).unwrap_or(text);
     if inner.starts_with('\\') {
         let decoded = decode_escapes(inner)?;

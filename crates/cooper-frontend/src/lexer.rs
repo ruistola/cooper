@@ -28,8 +28,8 @@ pub enum TokenKind {
     /// A string literal, holes included: `"X is {x}"` (see [`scan_string`]).
     #[token("\"", scan_string)]
     Str,
-    /// A rune literal: `'x'`, `'\n'`, `'\u{1F600}'` (see [`scan_rune`]).
-    #[token("'", scan_rune)]
+    /// A char literal: `'x'`, `'\n'`, `'\u{1F600}'` (see [`scan_char`]).
+    #[token("'", scan_char)]
     Char,
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*")]
     Identifier,
@@ -192,7 +192,7 @@ impl std::fmt::Display for TokenKind {
             Number => "number",
             Str => "string",
             Identifier => "identifier",
-            Char => "rune literal",
+            Char => "char literal",
             ColonEquals => "':='",
             FatArrow => "'=>'",
             DotDot => "'..'",
@@ -285,10 +285,10 @@ fn scan_string(lex: &mut logos::Lexer<TokenKind>) -> bool {
     }
 }
 
-/// Scan the rest of a rune literal whose opening quote `lex` has matched, through its
+/// Scan the rest of a char literal whose opening quote `lex` has matched, through its
 /// closing quote.
-fn scan_rune(lex: &mut logos::Lexer<TokenKind>) -> bool {
-    match rune_end(lex.remainder().as_bytes()) {
+fn scan_char(lex: &mut logos::Lexer<TokenKind>) -> bool {
+    match char_end(lex.remainder().as_bytes()) {
         Some(len) => {
             lex.bump(len);
             true
@@ -297,9 +297,9 @@ fn scan_rune(lex: &mut logos::Lexer<TokenKind>) -> bool {
     }
 }
 
-/// The length of a rune literal's body starting at `rest[0]`, closing quote included: one
+/// The length of a char literal's body starting at `rest[0]`, closing quote included: one
 /// character, or one escape.
-pub(crate) fn rune_end(rest: &[u8]) -> Option<usize> {
+pub(crate) fn char_end(rest: &[u8]) -> Option<usize> {
     let body = match rest.first()? {
         b'\\' => escape_len(rest),
         b'\'' | b'\n' | b'\r' => return None,
@@ -344,8 +344,8 @@ pub(crate) fn hole_end(rest: &[u8]) -> Option<usize> {
     loop {
         match rest.get(i)? {
             b'"' => i += 1 + string_end(&rest[i + 1..])?,
-            // A rune literal may hold a quote or brace; a lone apostrophe is not one.
-            b'\'' => i += 1 + rune_end(&rest[i + 1..]).unwrap_or(0),
+            // A char literal may hold a quote or brace; a lone apostrophe is not one.
+            b'\'' => i += 1 + char_end(&rest[i + 1..]).unwrap_or(0),
             b'{' => {
                 depth += 1;
                 i += 1;
@@ -409,7 +409,7 @@ pub fn tokenize_with_docs(src: &str) -> Result<(Vec<Token>, Docs), Diagnostic> {
         let kind = result.map_err(|_| {
             let message = match lex.slice().chars().next() {
                 Some('"') => "unterminated string literal",
-                Some('\'') => "a rune literal holds exactly one character, as in 'a', '\\n', or '\\u{1F600}'",
+                Some('\'') => "a char literal holds exactly one character, as in 'a', '\\n', or '\\u{1F600}'",
                 _ => "unexpected character",
             };
             Diagnostic::error(span, message)

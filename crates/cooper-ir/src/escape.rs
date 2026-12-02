@@ -869,7 +869,7 @@ impl<'a> Pass<'a> {
             IrExprKind::StructLiteral { members, .. } => {
                 members.iter().flat_map(|(_, v)| self.eval(v)).collect()
             }
-            // Expanding formatting (`format.rs`) leaves only conversions of a number, a rune, or a bool, whose text is static.
+            // Expanding formatting (`format.rs`) leaves only conversions of a number, a char, or a bool, whose text is static.
             IrExprKind::Convert(operand) if is_string(&expr.ty) => {
                 self.eval(operand);
                 match &operand.ty {

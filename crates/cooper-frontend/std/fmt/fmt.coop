@@ -35,7 +35,7 @@ func quote(s: string): string {
             '\t' => sb.write("\\t")
             '\r' => sb.write("\\r")
             '\0' => sb.write("\\0")
-            _ => sb.writeRune(r)
+            _ => sb.writeChar(r)
         }
     }
     sb.write("\"")

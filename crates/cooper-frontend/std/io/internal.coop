@@ -17,7 +17,7 @@ func writeTo(fd: i32, s: string) {
     n := s.length()
     written := write(fd, s.data(), u64(n))
     if written <= 0 or written == n then return
-    # A partial write is rare. The rest is copied out, since a string cannot be cut inside a rune.
+    # A partial write is rare. The rest is copied out, since a string cannot be cut inside a char.
     let rest: u8[]
     for i in written..n do rest.push(s.byteAt(i))
     offset := 0

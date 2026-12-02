@@ -258,7 +258,7 @@ pub const UNSIGNED_INTS: [&str; 4] = ["u8", "u16", "u32", "u64"];
 /// The floating-point types, narrowest to widest.
 pub const FLOATS: [&str; 2] = ["f32", "f64"];
 /// The non-numeric primitives.
-pub const OTHER_PRIMITIVES: [&str; 3] = ["bool", "string", "rune"];
+pub const OTHER_PRIMITIVES: [&str; 3] = ["bool", "string", "char"];
 
 /// The integer type of array lengths and of the positions built-in iteration exposes.
 /// Signed, so `length - 1` on an empty array is -1 rather than a wrapped maximum; a
@@ -362,7 +362,7 @@ pub(crate) fn incomparable_given(t: &Type, defs: &TypeDefs, params: &mut Vec<Str
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PredicateKind {
     Numeric,
-    /// A number or a `rune`: what `<` orders, and what converts to an integer.
+    /// A number or a `char`: what `<` orders, and what converts to an integer.
     Ordered,
     Addable,
     Integer,

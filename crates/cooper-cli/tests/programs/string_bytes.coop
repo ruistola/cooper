@@ -2,7 +2,7 @@
 # stdout: 104 195 h é llo h
 # stdout: h�i
 # A string is always valid UTF-8: `byteAt` reads a byte, slicing works in byte offsets that
-# must start a rune, and bytes C hands back that are not valid UTF-8 become U+FFFD.
+# must start a char, and bytes C hands back that are not valid UTF-8 become U+FFFD.
 use {
     std.io,
     std.ffi,

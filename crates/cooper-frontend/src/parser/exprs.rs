@@ -1,7 +1,7 @@
 //! Expressions: the Pratt parser, calls, fields, indexing, and value blocks.
 
 use super::*;
-use crate::typecheck::decode_rune_literal;
+use crate::typecheck::decode_char_literal;
 
 impl Parser {
     pub(super) fn parse_expr(&mut self, min_bp: i32) -> PResult<Expr> {
@@ -27,10 +27,10 @@ impl Parser {
         let start = token.span;
         let kind = match token.kind {
             Number => ExprKind::Number(token.text),
-            Char => match decode_rune_literal(&token.text) {
-                Ok(rune) => ExprKind::Rune(rune),
+            Char => match decode_char_literal(&token.text) {
+                Ok(c) => ExprKind::Char(c),
                 Err(escape) => {
-                    return Err(self.error(start, format!("unknown escape sequence `{escape}` in rune literal")));
+                    return Err(self.error(start, format!("unknown escape sequence `{escape}` in char literal")));
                 }
             },
             Str => self.string_literal(&token)?,

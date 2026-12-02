@@ -129,7 +129,7 @@ foreign type is a free function. A method name may not collide with a field name
 A method is declared in the module that defines its type. A built-in type has a home module in
 the standard library, which declares its methods with the same syntax: `string`'s are in
 `std.strings` (`(s: string) func trim(): string { … }`), the arrays' in `std.arrays`
-(`(xs: T[]) func any(p: func(T): bool): bool { … }`), `rune`'s in `std.runes`, and those
+(`(xs: T[]) func any(p: func(T): bool): bool { … }`), `char`'s in `std.chars`, and those
 of the numeric types, their checked conversions, in `std.math`. A home module is part of every
 program, so the methods are available without a `use`. No other module can declare a method on
 a built-in type, and the methods the compiler implements itself cannot be redeclared:
@@ -144,7 +144,7 @@ s.contains("ab")        s.find("ab")        # Maybe i64
 s.startsWith("a")       s.endsWith("z")
 s.trim()                s.trimStart()          s.trimEnd()      # ASCII whitespace
 s.split(",")            s.replace("a", "b")    s.times(3)
-s.padStart(8)           s.padEnd(8)                             # to 8 runes, with spaces
+s.padStart(8)           s.padEnd(8)                             # to 8 chars, with spaces
 s.toAsciiLower()        s.toAsciiUpper()
 s.parseInt()            s.parseFloat()                          # Maybe i64, Maybe f64
 ```
@@ -156,14 +156,14 @@ the `_` and `0x` of source literals included, and so is a number out of the type
 `std.math` has the checked conversions between the numeric types: `n.toU8()` is `Some` of the
 same number as a `u8` if there is one, and `None` otherwise. Every integer and float type has
 `toI8` through `toU64` for the other integer types, a float's fraction dropped as `u8(f)` drops
-it. Every integer type has `toRune()`, and `std.runes` gives a rune `toU8()`:
+it. Every integer type has `toChar()`, and `std.chars` gives a char `toU8()`:
 
 ```
 b := if n.toU8() is Some(b) then b else return false
 if s.parseInt() is Some(n) and n.toU16() is Some(port) then listen(port)
 ```
 
-`std.strings` also has `strings.Builder` (`write`, `writeRune`, `build`) and `strings.join(parts, sep)`.
+`std.strings` also has `strings.Builder` (`write`, `writeChar`, `build`) and `strings.join(parts, sep)`.
 A `u8[]` has the built-in `utf8(): Maybe string`, which copies the bytes into a string when they
 are valid UTF-8.
 
@@ -177,16 +177,16 @@ xs.reverse()            xs.sort()              xs.sortBy(less)  # in place
 ```
 
 `contains` and `find` compare elements with `==`, so they need a comparable element type, and
-`sort` orders them with `<`, so it needs numbers or runes ([Generics](./generics.md#requirements)).
+`sort` orders them with `<`, so it needs numbers or chars ([Generics](./generics.md#requirements)).
 Both sorts are stable; `less` is a strict order such as `func(a, b) { return a.age < b.age }`. `reduce` folds from
 the left, starting with its first argument, which may be of another type than the elements:
 `xs.reduce("", func(s, x) { return s + string(x) })`.
 
-The methods of `rune` classify and map ASCII only, and their names say so: `isAscii()`,
+The methods of `char` classify and map ASCII only, and their names say so: `isAscii()`,
 `isAsciiDigit()`, `isAsciiHexDigit()`, `isAsciiLetter()`, `isAsciiAlphanumeric()`,
 `isAsciiUpper()`, `isAsciiLower()`, `isAsciiSpace()`, `toAsciiUpper()`, and `toAsciiLower()`.
 The names without `Ascii` are left for Unicode-aware versions. `r.utf8Length()` is the number
-of bytes the rune takes in a string.
+of bytes the char takes in a string.
 
 ## Method binding
 

@@ -19,7 +19,7 @@
 //! `string` carries a blessed set too: `s.length()` is its size in bytes, `s.byteAt(i)` the
 //! byte at an offset, and slicing `s[lo..hi]` takes byte offsets (a string is an immutable
 //! byte buffer, so a slice shares its bytes safely). A string is always valid UTF-8, so a
-//! slice must start and end on a rune boundary.
+//! slice must start and end on a char boundary.
 //!
 //! A `u8[]` also has `utf8()`, which reads the bytes as text.
 //!

@@ -39,9 +39,9 @@ func main() {
     people.sortBy(func(a, b) { return a.group < b.group })
     io.println("{people[0].name} {people[1].name} {people[13].name} {people[14].name} {people[39].name}")
 
-    runes := ""
+    chars := ""
     for r in "H7é😀" do {
-        runes += " {r.toAsciiUpper()},{r.isAscii()},{r.isAsciiLetter()},{r.isAsciiDigit()},{r.utf8Length()}"
+        chars += " {r.toAsciiUpper()},{r.isAscii()},{r.isAsciiLetter()},{r.isAsciiDigit()},{r.utf8Length()}"
     }
-    io.println(runes[1..])
+    io.println(chars[1..])
 }

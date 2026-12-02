@@ -122,7 +122,7 @@ kind := match n with {               # integer, bool, tuple, struct, or sum-type
 * Comments run from `#` to the end of the line, and need a space after the `#`: `#name` is a
   directive ([Syntax Fundamentals](./syntax-fundamentals.md#directives)): `#private`, `#local`, or
   `#noalloc`. Source is UTF-8; only comments, strings, and
-  rune literals (`'x'`, `'\n'`, `'\u{1F600}'`) may hold non-ASCII text.
+  char literals (`'x'`, `'\n'`, `'\u{1F600}'`) may hold non-ASCII text.
 * Identifiers are `[A-Za-z_][A-Za-z0-9_]*`. Types are PascalCase, constants are
   SCREAMING_SNAKE_CASE, and everything else is camelCase. Casing matters to the compiler only in patterns (below).
 * A final parameter `vals: ...T` receives its arguments as a `T[]`; `f(xs...)` passes an array
@@ -241,7 +241,7 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
 
 ## Types
 
-* Primitives: `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`, `bool`, `rune` (a Unicode scalar value), `string`. Unit is `()`.
+* Primitives: `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`, `bool`, `char` (a Unicode scalar value), `string`. Unit is `()`.
 * Composites: tuple `(A, B)`, array `T[]`, static array `T[3]` or `T[Size]` with a constant (a
   copied value; `a[..]` slices it to a `T[]`), pointer `T^`, function `func(A, B): R`.
 * Declared types are nominal: `struct` and `union`, optionally generic (`Box T`, `Result T E`).
@@ -272,9 +272,9 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
 * `const BUF_SIZE: i64 = 4 * 1024` is a constant: a typed value computed at compile time, not a
   variable. It is declared at module level, or in a body, where it is scoped like a variable. Its
   initializer uses literals, operators, numeric conversions, and other constants (`module.NAME`
-  too), and overflow there is a compile error. A constant is a number, `bool`, `rune`, or
+  too), and overflow there is a compile error. A constant is a number, `bool`, `char`, or
   `string`, cannot be assigned or have its address taken, and may give a static array's length
-  or, if an integer, rune, or `bool`, be a pattern.
+  or, if an integer, char, or `bool`, be a pattern.
 * `value is pattern` is a `bool`: whether the value matches, as `match value with { pattern =>
   true; _ => false }` would say. The names the pattern binds are in scope where the test is
   known to have held: the `then` branch of an `if`, the body of a `while`, and the operands of
@@ -298,15 +298,15 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
 * A function literal or nested function captures the variables it names by reference: they
   are shared with the enclosing body, not copied. Each execution of a binding, including
   each pass's loop variable, is a fresh variable, so a closure made in a loop keeps its own.
-* `for r in s` and `for (i, r) in s` iterate a string by rune and byte offset.
+* `for r in s` and `for (i, r) in s` iterate a string by char and byte offset.
 * A `string` is an immutable, always valid UTF-8 byte buffer: `s.length()` is its size in
   bytes, `s.byteAt(i)` the byte at an offset (a `u8`), and `s[lo..hi]` (also `..=`, `s[lo..]`,
-  `s[..hi]`) a view of those bytes. Offsets panic when out of range or inside a rune, so a
+  `s[..hi]`) a view of those bytes. Offsets panic when out of range or inside a char, so a
   slice never splits a character. Bytes from C that are not valid UTF-8 become U+FFFD.
 * More methods of `string` (`contains`, `split`, `trim`, `replace`, `parseInt`, …) come from
   `std.strings`, those of arrays (`contains`, `find`, `map`, `filter`, `reduce`, `sort`, `sortBy`, …)
-  from `std.arrays`, those of `rune` (`isAsciiDigit`, …) from `std.runes`, and the checked
-  conversions of the numeric types (`n.toU8()`, `f.toI32()`, `n.toRune()`, each a `Maybe`)
+  from `std.arrays`, those of `char` (`isAsciiDigit`, …) from `std.chars`, and the checked
+  conversions of the numeric types (`n.toU8()`, `f.toI32()`, `n.toChar()`, each a `Maybe`)
   from `std.math`, all in scope everywhere
   ([Methods and Functions](./methods-and-functions.md#methods-of-built-in-types)). `std.math`
   also has the generic math functions (`math.min`, `math.abs`, `math.sqrt`, …) and constants

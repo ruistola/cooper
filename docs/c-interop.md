@@ -31,6 +31,9 @@ and its declaration is the visible marker of that.
 | an `extern union` of these | the union with the same members |
 | no return type | `void` |
 
+C's `char` is a byte: a `u8` (or `i8`) here, and a `char *` a `u8^`. Cooper's `char` is a Unicode
+scalar value and does not cross the boundary.
+
 A Cooper struct is laid out in declaration order with C alignment, so it matches the C struct
 declaring the same member types in the same order, by value or through a pointer. The member
 names need not match. A struct may hold a static array (`rgb: u8[3]`), which is the C array

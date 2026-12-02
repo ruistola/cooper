@@ -18,7 +18,7 @@ const NEG: i32 = -(3 * 7)
 const HALF: f32 = 1.0 / 2
 const RATIO: f64 = f64(BUF_SIZE) / 3
 const VERBOSE: bool = BUF_SIZE > 1000 and !false
-const LETTER: rune = 'x'
+const LETTER: char = 'x'
 const GREETING: string = "hello, " + "world"
 
 struct Buffer {

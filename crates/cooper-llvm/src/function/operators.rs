@@ -391,8 +391,8 @@ impl Emitter<'_, '_> {
             return self.unsupported(&format!("converting {} to {target}", operand.ty), span);
         };
         let value = self.expr(operand)?.expect("a converted value is a number");
-        if is_rune(target) && !is_rune(&operand.ty) {
-            // Only a Unicode scalar value is a rune, whatever width it comes from: any other
+        if is_char(target) && !is_char(&operand.ty) {
+            // Only a Unicode scalar value is a char, whatever width it comes from: any other
             // value becomes U+FFFD, the replacement character.
             let wide = self.widen_index(&value, &operand.ty);
             let above = self.assign(&format!("icmp ugt i64 {wide}, 1114111"));
@@ -440,11 +440,11 @@ impl Emitter<'_, '_> {
     fn format(&mut self, operand: &IrExpr, span: Span) -> Result<Value, CodegenError> {
         let value = self.expr(operand)?.expect("a formatted value is a scalar");
         let string = Type::Primitive("string".to_string());
-        if is_rune(&operand.ty) {
-            self.module.declare("declare void @cooper_format_rune(i32, ptr, i32)");
+        if is_char(&operand.ty) {
+            self.module.declare("declare void @cooper_format_char(i32, ptr, i32)");
             let out = self.slot(None, &string, span)?;
             let local = self.local_flag(Storage::Built(span));
-            self.inst(&format!("call void @cooper_format_rune(i32 {}, ptr {}, i32 {local})", value.operand, out.ptr));
+            self.inst(&format!("call void @cooper_format_char(i32 {}, ptr {}, i32 {local})", value.operand, out.ptr));
             return Ok(self.load(&out).expect("a string has a value"));
         }
         match Scalar::of(&operand.ty) {
@@ -540,9 +540,9 @@ impl Emitter<'_, '_> {
             }
             Intrinsic::FormatScalar => {
                 let value = self.expr(&args[0])?.expect("a scalar has a value");
-                if is_rune(&args[0].ty) {
-                    self.module.declare("declare void @cooper_format_append_rune(i32)");
-                    self.inst(&format!("call void @cooper_format_append_rune(i32 {})", value.operand));
+                if is_char(&args[0].ty) {
+                    self.module.declare("declare void @cooper_format_append_char(i32)");
+                    self.inst(&format!("call void @cooper_format_append_char(i32 {})", value.operand));
                     return Ok(None);
                 }
                 match Scalar::of(&args[0].ty) {

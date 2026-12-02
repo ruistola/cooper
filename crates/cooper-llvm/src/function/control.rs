@@ -403,7 +403,7 @@ impl Emitter<'_, '_> {
         span: Span,
     ) -> Result<(), CodegenError> {
         if is_string(&array.ty) {
-            return self.for_each_rune(array, index, elem, body, span);
+            return self.for_each_char(array, index, elem, body, span);
         }
         let array = self.array_view(array, false)?;
         let data = self.assign(&format!("extractvalue {ARRAY} {}, 0", array.operand));
@@ -454,9 +454,9 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    /// `for r in s` and `for (i, r) in s` over a string: each rune, and the byte offset it
+    /// `for r in s` and `for (i, r) in s` over a string: each char, and the byte offset it
     /// starts at. The offset advances by the width the runtime decoded.
-    fn for_each_rune(
+    fn for_each_char(
         &mut self,
         string: &IrExpr,
         index: Option<&Binder>,
@@ -481,12 +481,12 @@ impl Emitter<'_, '_> {
         self.start_block(&pass);
         self.release_pass(mark.as_ref());
         self.scoped(|e| -> Result<(), CodegenError> {
-            e.module.declare("declare i32 @cooper_decode_rune(ptr, i64, i64, ptr)");
-            let rune = e.assign(&format!(
-                "call i32 @cooper_decode_rune(ptr {data}, i64 {length}, i64 {}, ptr {})",
+            e.module.declare("declare i32 @cooper_decode_char(ptr, i64, i64, ptr)");
+            let ch = e.assign(&format!(
+                "call i32 @cooper_decode_char(ptr {data}, i64 {length}, i64 {}, ptr {})",
                 position.operand, width.ptr
             ));
-            e.bind(&elem.name, &elem.ty, Some(&Value { ty: "i32".to_string(), operand: rune }), span)?;
+            e.bind(&elem.name, &elem.ty, Some(&Value { ty: "i32".to_string(), operand: ch }), span)?;
             if let Some(index) = index {
                 e.bind(&index.name, &index.ty, Some(&position), span)?;
             }

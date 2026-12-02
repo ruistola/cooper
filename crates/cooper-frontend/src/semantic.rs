@@ -144,7 +144,7 @@ impl SemanticAnalyzer<'_> {
         match &expr.kind {
             ExprKind::Number(_)
             | ExprKind::Str(_)
-            | ExprKind::Rune(_)
+            | ExprKind::Char(_)
             | ExprKind::Bool(_)
             | ExprKind::Nil
             | ExprKind::Unit

@@ -24,7 +24,7 @@ func main() {
 
     let emoji: u32 = 0x1F600
     let surrogate: u32 = 0xD800
-    io.println("{emoji.toRune()} {surrogate.toRune()} {'é'.toU8()} {'€'.toU8()} {rune(surrogate)}")
+    io.println("{emoji.toChar()} {surrogate.toChar()} {'é'.toU8()} {'€'.toU8()} {char(surrogate)}")
 
     ints := ""
     for s in ["0", "-42", "+7", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "", "-", "1_000", " 1", "0x10"] do {

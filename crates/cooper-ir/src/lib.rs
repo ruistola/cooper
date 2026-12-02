@@ -1001,8 +1001,8 @@ impl Lower<'_> {
                     let array = self.array_operand(iterable)?;
                     let elem_ty = match &array.ty {
                         Type::Array(elem) | Type::StaticArray(elem, _) => (**elem).clone(),
-                        // A string yields its runes.
-                        ty if is_string(ty) => Type::Primitive("rune".to_string()),
+                        // A string yields its chars.
+                        ty if is_string(ty) => Type::Primitive("char".to_string()),
                         _ => unreachable!("a checked for-in iterates a range, an array, or a string"),
                     };
                     let (index, elem_name) = match bindings.as_slice() {
@@ -1161,7 +1161,7 @@ impl Lower<'_> {
                 None => return Err(LowerError::MalformedLiteral(expr.span)),
             },
             ExprKind::Bool(b) => IrExprKind::Bool(*b),
-            ExprKind::Rune(rune) => IrExprKind::Int(u128::from(u32::from(*rune))),
+            ExprKind::Char(c) => IrExprKind::Int(u128::from(u32::from(*c))),
             ExprKind::Str(text) => IrExprKind::Str(
                 decode_string_literal(text).map_err(|_| LowerError::MalformedLiteral(expr.span))?,
             ),
@@ -1573,8 +1573,8 @@ impl Lower<'_> {
             PatternKind::Wildcard => IrPatternKind::Wildcard,
             PatternKind::Binding(name) => IrPatternKind::Binding(name.clone()),
             PatternKind::Bool(b) => IrPatternKind::Bool(*b),
-            PatternKind::Rune(rune) => IrPatternKind::Int {
-                value: u128::from(u32::from(*rune)),
+            PatternKind::Char(c) => IrPatternKind::Int {
+                value: u128::from(u32::from(*c)),
                 negative: false,
             },
             PatternKind::Int { negative, magnitude } => {
@@ -1589,7 +1589,7 @@ impl Lower<'_> {
             PatternKind::Variant { .. } if self.constants.contains_key(&pattern.span) => match self.constants[&pattern.span] {
                 ConstValue::Int(v) => IrPatternKind::Int { value: v.unsigned_abs(), negative: v < 0 },
                 ConstValue::Bool(b) => IrPatternKind::Bool(b),
-                _ => unreachable!("a checked constant pattern is an integer, rune, or bool"),
+                _ => unreachable!("a checked constant pattern is an integer, char, or bool"),
             },
             PatternKind::Variant { variant, binders, .. } => {
                 let payload = self
@@ -1717,7 +1717,7 @@ impl Lower<'_> {
         if let ExprKind::Ident(name) = &callee.kind {
             // A conversion to `string` of anything but a number or `bool` is expanded
             // after monomorphization, when its operand's type is concrete.
-            if is_numeric_name(name) || name == "string" || name == "rune" {
+            if is_numeric_name(name) || name == "string" || name == "char" {
                 return Ok(IrExprKind::Convert(Box::new(self.expr(&args[0])?)));
             }
         }

@@ -23,11 +23,11 @@ impl Parser {
             }
             Char => {
                 let token = self.expect(Char)?;
-                let Ok(rune) = crate::typecheck::decode_rune_literal(&token.text) else {
-                    return Err(self.error(token.span, "unknown escape sequence in rune literal"));
+                let Ok(c) = crate::typecheck::decode_char_literal(&token.text) else {
+                    return Err(self.error(token.span, "unknown escape sequence in char literal"));
                 };
                 return Ok(Pattern {
-                    kind: PatternKind::Rune(rune),
+                    kind: PatternKind::Char(c),
                     span: start,
                 });
             }

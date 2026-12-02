@@ -6,7 +6,7 @@
 # `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `floor`, `ceil`, `round` (halves away
 # from zero), and `trunc`.
 #
-# The checked conversions are methods of the converted type, as are those to `rune`. `n.toU8()` is
+# The checked conversions are methods of the converted type, as are those to `char`. `n.toU8()` is
 # `Some` of the same number as a `u8` when `n` has one, and `None` otherwise; a float's fraction is
 # dropped, as `u8(f)` drops it. They are generated (`math_conversions` in the compiler's
 # `stdlib.rs`).

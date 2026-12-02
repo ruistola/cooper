@@ -15,7 +15,7 @@ use crate::resolve::{self, Globals};
 use crate::typecheck::{decode_number_literal, decode_string_literal, LiteralValue};
 use crate::types::{integer_bits, is_float_name, is_integer_name, Type, DEFAULT_FLOAT, DEFAULT_INT, SIGNED_INTS};
 
-/// A constant's value. A rune is an `Int` of its code point.
+/// A constant's value. A char is an `Int` of its code point.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConstValue {
     Int(i128),
@@ -165,7 +165,7 @@ impl<'a> Evaluator<'a> {
             return Err((file, diags.remove(0)));
         };
         if !matches!(&declared, Type::Primitive(_)) {
-            let message = format!("a constant is a number, bool, rune, or string, not {declared}");
+            let message = format!("a constant is a number, bool, char, or string, not {declared}");
             return Err((file, Diagnostic::error(ty.span, message)));
         }
         let (found, value) = self.eval(file, value, Some(&declared))?;
@@ -186,7 +186,7 @@ impl<'a> Evaluator<'a> {
                 literal(text, true, want).or_else(err)
             }
             ExprKind::Bool(b) => Ok((primitive("bool"), ConstValue::Bool(*b))),
-            ExprKind::Rune(r) => Ok((primitive("rune"), ConstValue::Int(i128::from(u32::from(*r))))),
+            ExprKind::Char(r) => Ok((primitive("char"), ConstValue::Int(i128::from(u32::from(*r))))),
             ExprKind::Str(text) => match decode_string_literal(text) {
                 Ok(text) => Ok((primitive("string"), ConstValue::Str(text))),
                 Err(message) => err(message),
@@ -357,7 +357,7 @@ fn literal(text: &str, negative: bool, want: Option<&Type>) -> Result<(Type, Con
 fn unary(op: UnaryOp, ty: &Type, value: ConstValue) -> Result<ConstValue, String> {
     let Type::Primitive(name) = ty else { unreachable!("constants are primitives") };
     match (op, value) {
-        (UnaryOp::Pos, value @ (ConstValue::Int(_) | ConstValue::Float(_))) if name != "rune" => Ok(value),
+        (UnaryOp::Pos, value @ (ConstValue::Int(_) | ConstValue::Float(_))) if name != "char" => Ok(value),
         (UnaryOp::Neg, ConstValue::Int(v)) if is_integer_name(name) => checked(v.checked_neg(), name),
         (UnaryOp::Neg, ConstValue::Float(v)) => Ok(ConstValue::Float(-v)),
         (UnaryOp::Not, ConstValue::Bool(b)) => Ok(ConstValue::Bool(!b)),
@@ -453,7 +453,7 @@ fn compare(op: BinaryOp, ty: &Type, a: &ConstValue, b: &ConstValue) -> Result<bo
 /// converts it.
 fn convert(from: &Type, value: ConstValue, to: &str) -> Result<ConstValue, String> {
     match value {
-        ConstValue::Int(v) if is_integer(from) || from.equals(&primitive("rune")) => {
+        ConstValue::Int(v) if is_integer(from) || from.equals(&primitive("char")) => {
             Ok(if is_float_name(to) { rounded(v as f64, to) } else { wrapped(v, to) })
         }
         ConstValue::Float(v) if is_float_name(to) => Ok(rounded(v, to)),

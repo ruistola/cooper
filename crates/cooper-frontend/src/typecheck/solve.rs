@@ -346,14 +346,14 @@ impl PredicateSite {
 pub(super) fn holds(kind: &PredicateKind, ty: &Type, defs: &TypeDefs) -> bool {
     match kind {
         PredicateKind::Numeric => is_numeric(ty),
-        PredicateKind::Ordered => is_numeric(ty) || is_primitive(ty, "rune"),
+        PredicateKind::Ordered => is_numeric(ty) || is_primitive(ty, "char"),
         PredicateKind::Addable => is_numeric(ty) || is_primitive(ty, "string"),
         PredicateKind::Integer => is_integer(ty),
         PredicateKind::Logical => is_integer(ty) || is_primitive(ty, "bool"),
         PredicateKind::Comparable => incomparable_part(ty, defs).is_none(),
         PredicateKind::Formattable => !matches!(ty, Type::Module(_)),
         PredicateKind::Float => crate::types::is_float(ty),
-        PredicateKind::Address => is_numeric(ty) || is_primitive(ty, "rune") || matches!(ty, Type::Pointer(_) | Type::Nil),
+        PredicateKind::Address => is_numeric(ty) || is_primitive(ty, "char") || matches!(ty, Type::Pointer(_) | Type::Nil),
         PredicateKind::Literal { text, negated } => match ty {
             Type::Primitive(name) if is_integer_name(name) => integer_range_error(text, name, *negated).is_none(),
             _ => is_numeric(ty),

@@ -60,9 +60,9 @@ conversion rounds toward zero and saturates at the target's range, with NaN beco
 (`i32(1e10)` is `2147483647`).
 
 Every conversion is total: it yields a value of the target type, lossy where it must be.
-`rune(n)` gives U+FFFD, the replacement character, for an `n` that is not a Unicode scalar
+`char(n)` gives U+FFFD, the replacement character, for an `n` that is not a Unicode scalar
 value. Each conversion that can lose the number has a checked form in `std.math` that returns a
-`Maybe`: `n.toU8()`, `f.toI32()`, `n.toRune()`, and so on
+`Maybe`: `n.toU8()`, `f.toI32()`, `n.toChar()`, and so on
 ([Methods and Functions](./methods-and-functions.md#methods-of-built-in-types)), so the cautious
 form is available without taxing every `u8(x)`.
 
@@ -87,7 +87,7 @@ converts back to a pointer: `"{u64(p):x}"` shows it in hexadecimal, and `u64(nil
 prefix (`use { std.math }`):
 
 ```
-math.min(a, b)      math.max(a, b)      math.clamp(x, lo, hi)      # numbers and runes
+math.min(a, b)      math.max(a, b)      math.clamp(x, lo, hi)      # numbers and chars
 math.abs(x)                                                        # numbers
 math.sqrt(x)        math.pow(x, y)      math.sin(x)                # f32 and f64
 math.isNaN(x)       math.isInf(x)       math.isFinite(x)           # f32 and f64

@@ -168,9 +168,9 @@ void cooper_from_cstring(const char *c, CooperString *out) {
     out->len = at;
 }
 
-/* Whether byte offset `pos` of a string starts a rune or is its end: 1 if so, 0 if it is
+/* Whether byte offset `pos` of a string starts a char or is its end: 1 if so, 0 if it is
    inside a multi-byte sequence. */
-int32_t cooper_rune_boundary(const char *data, uint64_t len, uint64_t pos) {
+int32_t cooper_char_boundary(const char *data, uint64_t len, uint64_t pos) {
     return pos >= len || ((unsigned char)data[pos] & 0xC0) != 0x80;
 }
 
@@ -429,8 +429,8 @@ static int utf8_encode(uint32_t c, char *buffer) {
     buffer[2] = (char)(0x80 | (c >> 6 & 0x3F)); buffer[3] = (char)(0x80 | (c & 0x3F)); return 4;
 }
 
-/* The text of a rune: its UTF-8 bytes. */
-void cooper_format_rune(uint32_t c, CooperString *out, int32_t local) {
+/* The text of a char: its UTF-8 bytes. */
+void cooper_format_char(uint32_t c, CooperString *out, int32_t local) {
     char bytes[4];
     int len = utf8_encode(c, bytes);
     char *data = alloc_in((uint64_t)len, NULL, local);
@@ -439,9 +439,9 @@ void cooper_format_rune(uint32_t c, CooperString *out, int32_t local) {
     out->len = (uint64_t)len;
 }
 
-/* Append a rune inside a formatted value as a quoted literal: `'a'`, with `'` and `\` and
+/* Append a char inside a formatted value as a quoted literal: `'a'`, with `'` and `\` and
    the control characters Cooper literals spell escaped. */
-void cooper_format_append_rune(uint32_t c) {
+void cooper_format_append_char(uint32_t c) {
     const char *escape = c == '\'' ? "\\'" : c == '\\' ? "\\\\" : c == '\n' ? "\\n"
                        : c == '\t' ? "\\t" : c == '\r' ? "\\r" : c == 0 ? "\\0" : NULL;
     cooper_format_text("'", 1);
@@ -454,9 +454,9 @@ void cooper_format_append_rune(uint32_t c) {
     cooper_format_text("'", 1);
 }
 
-/* The rune starting at byte `pos` of a string, and its width in bytes in `*width`. A
+/* The char starting at byte `pos` of a string, and its width in bytes in `*width`. A
    malformed sequence decodes as U+FFFD, one byte wide. */
-uint32_t cooper_decode_rune(const char *data, uint64_t len, uint64_t pos, uint32_t *width) {
+uint32_t cooper_decode_char(const char *data, uint64_t len, uint64_t pos, uint32_t *width) {
     const unsigned char *p = (const unsigned char *)data + pos;
     uint64_t left = len - pos;
     uint32_t c = p[0];

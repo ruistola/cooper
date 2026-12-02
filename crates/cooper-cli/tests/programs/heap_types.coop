@@ -17,7 +17,7 @@ struct Mixed {
     next: Mixed^,
     wide: i64,
     half: f32,
-    rune: rune,
+    char: char,
 }
 
 struct Pair {
@@ -40,7 +40,7 @@ func mixed(): Mixed^ {
     m.small = 2
     m.wide = 3
     m.half = 4.0
-    m.rune = 'x'
+    m.char = 'x'
     return &m
 }
 

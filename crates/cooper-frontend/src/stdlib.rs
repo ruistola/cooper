@@ -5,7 +5,7 @@
 //! * Modules written in Cooper, embedded in the compiler (`std/`): `std.io` (`print` and
 //!   `println`, over the C library's `write`), `std.testing` (assertions for `cooper test`), `std.fmt` (`format`, the text of a template
 //!   whose positional holes `{}` its further arguments fill, and `list`, `quote`, and `fixed`), `std.strings`,
-//!   `std.arrays`, and `std.runes` (the methods of `string`, the arrays, and `rune`), `std.math`
+//!   `std.arrays`, and `std.chars` (the methods of `string`, the arrays, and `char`), `std.math`
 //!   (the checked conversions of the numeric types, functions such as `min` and `sqrt`, and
 //!   constants; the compiler provides its [`FLOAT_FUNCTIONS`]), `std.threads`, `std.sync`, and `std.gc` (control of the garbage collector). A program that reaches one through its `use` declarations,
 //!   directly or through another std module, has its source compiled with it; the others cost
@@ -90,14 +90,14 @@ pub(crate) fn prelude() -> Globals {
 
 /// The standard library modules that declare the methods of built-in types: their homes. A home
 /// module is part of every program, and sees the methods of the homes before it.
-pub(crate) const HOMES: [&str; 4] = ["std.arrays", MATH_MODULE, "std.runes", "std.strings"];
+pub(crate) const HOMES: [&str; 4] = ["std.arrays", MATH_MODULE, "std.chars", "std.strings"];
 
 /// The home module of the built-in type `name`, if it has methods.
 pub(crate) fn home(name: &str) -> Option<&'static str> {
     match name {
         ARRAY => Some("std.arrays"),
         "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => Some(MATH_MODULE),
-        "rune" => Some("std.runes"),
+        "char" => Some("std.chars"),
         "string" => Some("std.strings"),
         _ => None,
     }
@@ -142,7 +142,7 @@ const SOURCE_MODULES: [SourceModule; 9] = [
         ("std/strings/strings.coop", include_str!("../std/strings/strings.coop")),
         ("std/strings/internal.coop", include_str!("../std/strings/internal.coop")),
     ]),
-    ("std.runes", &[("std/runes/runes.coop", include_str!("../std/runes/runes.coop"))]),
+    ("std.chars", &[("std/chars/chars.coop", include_str!("../std/chars/chars.coop"))]),
     ("std.io", &[
         ("std/io/io.coop", include_str!("../std/io/io.coop")),
         ("std/io/internal.coop", include_str!("../std/io/internal.coop")),
@@ -172,7 +172,7 @@ fn source_module(path: &str) -> Option<Module> {
 
 /// The source of `std.math`'s checked conversions, generated since there is one method for
 /// each pair of types: from every integer and float type to every other integer type, and
-/// from every integer type to `rune`. Each converts with `T(n)` and checks that the result is
+/// from every integer type to `char`. Each converts with `T(n)` and checks that the result is
 /// the same number.
 fn math_conversions() -> String {
     use crate::types::{integer_bits, FLOATS, SIGNED_INTS, UNSIGNED_INTS};
@@ -193,8 +193,8 @@ fn math_conversions() -> String {
         }
         let _ = writeln!(
             out,
-            "(n: {from}) func toRune(): Maybe rune {{\n    c := u64(n)\n    \
-             return if n >= 0 and c <= 0x10FFFF and (c < 0xD800 or c > 0xDFFF) then Some(rune(n)) else None\n}}\n"
+            "(n: {from}) func toChar(): Maybe char {{\n    c := u64(n)\n    \
+             return if n >= 0 and c <= 0x10FFFF and (c < 0xD800 or c > 0xDFFF) then Some(char(n)) else None\n}}\n"
         );
     }
     for from in FLOATS {

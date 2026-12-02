@@ -31,7 +31,7 @@ func cFloat(s: string): f64 {
     return strtod(&text[0], nil)
 }
 
-func runeCount(s: string): i64 {
+func charCount(s: string): i64 {
     n := 0
     for _ in s do n += 1
     return n

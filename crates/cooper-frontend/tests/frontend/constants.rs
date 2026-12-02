@@ -65,7 +65,7 @@ fn a_constant_is_a_named_value_not_storage() {
     err("const N: i32 = 1\nfunc main() {\n  N = 2\n}", "cannot assign to constant N");
     err("const N: i32 = 1\nfunc main() {\n  p := &N\n}", "cannot take the address");
     err("func main() {\n  const N: i32 = 1\n  N += 1\n}", "cannot assign to constant N");
-    err("const SIZES: i32[] = 1", "a constant is a number, bool, rune, or string");
+    err("const SIZES: i32[] = 1", "a constant is a number, bool, char, or string");
     err("const size: i32 = 1", "a constant's name is SCREAMING_SNAKE_CASE");
     err("const BufSize: i32 = 1", "a constant's name is SCREAMING_SNAKE_CASE");
 }

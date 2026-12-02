@@ -865,9 +865,9 @@ impl Emitter<'_, '_> {
 
 }
 
-/// Whether `ty` is the built-in `rune`.
-fn is_rune(ty: &Type) -> bool {
-    matches!(ty, Type::Primitive(name) if name == "rune")
+/// Whether `ty` is the built-in `char`.
+fn is_char(ty: &Type) -> bool {
+    matches!(ty, Type::Primitive(name) if name == "char")
 }
 
 /// Whether `ty` is the built-in `string`.

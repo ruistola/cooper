@@ -33,6 +33,6 @@ func main() {
   io.println("{ok[..].utf8()} {bad[..].utf8()}")
   let sb: strings.Builder
   sb.write("x")
-  sb.writeRune('日')
+  sb.writeChar('日')
   io.println("{sb.build()} {sb.length()}")
 }

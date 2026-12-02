@@ -32,7 +32,7 @@ mod requirements;
 mod solve;
 
 pub(crate) use requirements::settle as settle_requirements;
-pub use literals::{decode_escapes, decode_number_literal, decode_rune_literal, decode_string_literal, LiteralValue};
+pub use literals::{decode_escapes, decode_number_literal, decode_char_literal, decode_string_literal, LiteralValue};
 use literals::{bare_number_text, is_signed_int, literal_is_float};
 use patterns::Coverage;
 
@@ -656,14 +656,14 @@ impl<'g> TypeChecker<'g> {
                             None
                         }
                     },
-                    // A string yields its runes, and the byte offset each starts at.
+                    // A string yields its chars, and the byte offset each starts at.
                     None if self.is_string(&array) => {
-                        let rune = Type::Primitive("rune".to_string());
+                        let ch = Type::Primitive("char".to_string());
                         match bindings.len() {
-                            1 => Some(vec![rune]),
-                            2 => Some(vec![crate::builtins::index_type(), rune]),
+                            1 => Some(vec![ch]),
+                            2 => Some(vec![crate::builtins::index_type(), ch]),
                             _ => {
-                                self.err(span, "a string binds either one loop variable or an (offset, rune) pair");
+                                self.err(span, "a string binds either one loop variable or an (offset, char) pair");
                                 None
                             }
                         }
@@ -946,7 +946,7 @@ impl<'g> TypeChecker<'g> {
         let expected = self.expected.take();
         match &expr.kind {
             ExprKind::Number(text) => Some(self.number_type(text, expr.span, false)),
-            ExprKind::Rune(_) => Some(Type::Primitive("rune".to_string())),
+            ExprKind::Char(_) => Some(Type::Primitive("char".to_string())),
             ExprKind::Str(text) => {
                 if let Err(escape) = decode_string_literal(text) {
                     self.err(expr.span, format!("unknown escape sequence `{escape}` in string literal"));

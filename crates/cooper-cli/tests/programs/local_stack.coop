@@ -3,9 +3,11 @@
 # stdout: 499500 1000
 # stdout: 2000000 1999999
 # stdout: 4 item 99 42
+# stdout: word 0 word 999 1000 kept 2
 # Storage that escape analysis puts on the thread's local stack stays valid while it is used: what
 # a function returns goes to its caller, which frees it with its own; what a loop pass makes is freed
-# at the next pass, which reuses the space; an array grown across a loop's passes keeps its storage;
+# at the next pass, which reuses the space; an array grown across a loop's passes keeps its storage,
+# and what the loop appends to it; what is stored into a module-level variable's array is not freed;
 # heap objects reachable only from local stack storage survive collections (the test harness also runs
 # this program collecting at every allocation); and an array too big for the local stack moves to the
 # heap. `#noalloc` and `#local` hold for storage on the local stack.
@@ -28,6 +30,8 @@ func digits(n: i64): i64[] {
     } while m > 0
     return out
 }
+
+let kept: string[]
 
 func label(i: i64): string {
     return "item {i}"
@@ -69,4 +73,13 @@ func main() {
     next()
     #local xs := [label(99), "x"]
     io.println("{next() + digits(1).length()} {xs[0]} {digits(42)[1]}{digits(42)[0]}")
+
+    let words: string[]
+    for i in 0..1000 do words.push("word {i}")
+    kept.push("")
+    for i in 0..3 do {
+        each := kept
+        each[0] = "kept {i}"
+    }
+    io.println("{words[0]} {words[999]} {words.length()} {kept[0]}")
 }

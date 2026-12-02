@@ -100,7 +100,9 @@ environment, and array literal:
 * **Heap**: everything that may outlive its frame or pass, and anything the local stack has no room for. A tracing
   collector reclaims it; there is no manual free ([Runtime](./runtime.md#garbage-collector)).
 
-Calls through function values the compiler cannot identify make their arguments escape. The analysis is described
+A value stored into an array element escapes only when the array does, and a loop may append what it makes to an
+array that outlives its passes without moving it to the heap. Calls through function values the compiler cannot
+identify make their arguments escape. The analysis is described
 in the `//!` comment of `crates/cooper-ir/src/escape.rs`.
 
 ### Allocation report

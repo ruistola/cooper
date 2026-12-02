@@ -19,11 +19,16 @@
 //! `Param(i)` the value a function was passed,
 //! standing for whatever the caller passed, and in a lifted closure, `Upvalue(name)` the value
 //! the enclosing function gave the captured variable `name`. `Pointee(s)` is whatever can be
-//! reached through the value of such a symbol `s`.
+//! reached through the value of such a symbol `s`. `Untracked` is storage the function cannot
+//! follow: a global's, or what a C function or a call through a function value returns.
 //!
-//! * A value's address reaching a `return`, a global, memory written through a pointer or
-//!   into a heap array, an argument the callee may keep, or an unknown callee, escapes it. An
+//! * A value's address reaching a `return`, a global, memory written through a pointer, an
+//!   argument the callee may keep, or an unknown callee, escapes it. An
 //!   escaping symbol's contents escape with it, since what it points to may then be reached.
+//! * A value stored into an array's elements is held by the array's storage, if that is all
+//!   storage of this function's (an array literal's, a growth's, a call's result); into any
+//!   other (a parameter's, `Untracked`) it escapes. A callee whose result may be `Untracked` or
+//!   a captured variable's storage, or reach such storage, gives its caller `Untracked` too.
 //! * Reading through a pointer gives what the pointed-to variables, array literals, and
 //!   environments hold; through a parameter, what it points to.
 //! * A symbol reached from a variable declared outside the loop that made it escapes too:
@@ -47,7 +52,8 @@
 //! as each pass ends, so storage made in it that outlives a pass goes on the heap instead.
 //! Storage made in a loop that frees nothing may outlive its passes only if it is an array's
 //! grown storage that no other growth in the loop grows, on a variable the loop does not assign: each
-//! growth then doubles the capacity, so the loop leaves at most twice what the array keeps.
+//! growth then doubles the capacity, so the loop leaves at most twice what the array keeps. So may
+//! what the argument of such a growing `push` makes, since each one adds an element.
 //!
 //! Each escaping symbol keeps the first reason found for it, which the allocation report
 //! (`allocations.rs`) shows.
@@ -140,6 +146,9 @@ pub(crate) enum Sym {
     Upvalue(String),
     /// What can be reached through a `Param` or an `Upvalue`, however deep.
     Pointee(Box<Sym>),
+    /// Storage the analysis does not track: a global's, or what a C function, a call through
+    /// a function value, or a callee returning such storage gives.
+    Untracked,
     Env(Span),
     Backing(Span),
     Built(Span),
@@ -206,6 +215,9 @@ struct Summary {
     /// Per parameter, whether the function may grow an array it reaches through it, which
     /// moves the storage that the caller's copies of the array share.
     grows: Vec<bool>,
+    /// Whether what the function returns may be, or reach, storage its caller cannot track: a
+    /// global's, or a captured variable's.
+    untracked_result: bool,
 }
 
 pub(crate) fn key(item: &Callable, type_args: &[Type]) -> String {
@@ -306,7 +318,8 @@ fn place(function: &Function, result: &mut Result_, local: &HashSet<String>) {
         .filter(|site| Some(&site.sym) != destination.as_ref())
         .collect();
     let mut demoted: Vec<(Sym, Why)> = Vec::new();
-    // Only an array's growth may be made in a pass and outlive it: anything else would pile up.
+    // Only an array's growth, and what it appends, may be made in a pass and outlive it:
+    // anything else would pile up.
     active.retain(|site| {
         let keep = site.growth || site.lifetime >= site.path.len();
         if !keep {
@@ -345,7 +358,7 @@ fn place(function: &Function, result: &mut Result_, local: &HashSet<String>) {
             Sym::Backing(span) => Storage::Backing(*span),
             Sym::Built(span) => Storage::Built(*span),
             Sym::Result(span) => Storage::Result(*span),
-            Sym::Param(_) | Sym::Upvalue(_) | Sym::Pointee(_) => continue,
+            Sym::Param(_) | Sym::Upvalue(_) | Sym::Pointee(_) | Sym::Untracked => continue,
         };
         escapes.placements.insert(storage, placement);
     }
@@ -409,7 +422,8 @@ struct Result_ {
 /// Storage that could be on the local stack, made at `path` (a path of loop ids). A result
 /// lives past the call; anything else is needed until a pass of the loop at depth `lifetime`
 /// ends (or the call, at 0), as variables declared there hold it. `growth` says it is an
-/// array's grown storage that may outlive the passes of the loops it is made in. A call's
+/// array's grown storage, or what is appended to it, that may outlive the passes of the loops
+/// it is made in. A call's
 /// result (`callee` is set) is on the local stack only if its callee takes `%local`.
 struct StackSite {
     sym: Sym,
@@ -454,6 +468,8 @@ struct Pass<'a> {
     grows: HashMap<Sym, HashSet<(Span, Vec<u32>)>>,
     /// The loop nestings each variable is assigned at.
     assigned: HashMap<String, HashSet<Vec<u32>>>,
+    /// The storage made where it is appended to an array, with the span of the `push`.
+    appended: HashMap<Sym, Span>,
     /// The variables whose address is taken, or that a closure captures.
     addressed: HashSet<String>,
     changed: bool,
@@ -497,6 +513,7 @@ impl<'a> Pass<'a> {
             growth: HashMap::new(),
             grows: HashMap::new(),
             assigned: HashMap::new(),
+            appended: HashMap::new(),
             addressed: HashSet::new(),
             changed: false,
             pointer_receivers,
@@ -585,7 +602,7 @@ impl<'a> Pass<'a> {
                 Sym::Param(_) | Sym::Upvalue(_) => {
                     out.insert(Sym::Pointee(Box::new(sym.clone())));
                 }
-                Sym::Pointee(_) => {
+                Sym::Pointee(_) | Sym::Untracked => {
                     out.insert(sym.clone());
                 }
             }
@@ -745,6 +762,7 @@ impl<'a> Pass<'a> {
                 self.eval(&args[1]);
                 held
             }
+            IrExprKind::Global { .. } => Set::from([Sym::Untracked]),
             _ => {
                 self.eval(place);
                 Set::new()
@@ -766,7 +784,14 @@ impl<'a> Pass<'a> {
     /// Store `value` into the place `target`: into a variable's own storage it is held there,
     /// anywhere else it escapes.
     fn store(&mut self, target: &IrExpr, value: &Set) {
-        match root(target) {
+        let root = root(target);
+        if root.is_none() {
+            if let Some(storage) = self.element_storage(target) {
+                self.store_elements(&storage, value, Store::Element, target.span);
+                return;
+            }
+        }
+        match root {
             Some(root) if !self.captured.contains(&root) => {
                 self.eval_children_of_place(target);
                 self.add(&root, value.clone());
@@ -793,6 +818,40 @@ impl<'a> Pass<'a> {
                 };
                 self.sink(value, Why::Stored(store), target.span);
             }
+        }
+    }
+
+    /// The storage of the dynamic array an element of which `place` is, or is part of, if it is
+    /// one, evaluating the array and the indices.
+    fn element_storage(&mut self, place: &IrExpr) -> Option<Set> {
+        match &place.kind {
+            IrExprKind::Field { target, .. } if !matches!(target.ty, Type::Pointer(_)) => self.element_storage(target),
+            IrExprKind::Intrinsic { op: Intrinsic::ArrayGet, args } => {
+                let storage =
+                    if matches!(args[0].ty, Type::StaticArray(..)) { self.element_storage(&args[0])? } else { self.eval(&args[0]) };
+                self.eval(&args[1]);
+                Some(storage)
+            }
+            _ => None,
+        }
+    }
+
+    /// Store `value` into elements of an array whose storage is any of `storage`. The storage
+    /// holds it when the analysis tracks all of it; otherwise it escapes, unless the storage
+    /// holds it already (an array's own elements stored back, as when sorting a parameter).
+    fn store_elements(&mut self, storage: &Set, value: &Set, store: Store, at: Span) {
+        let value: Set = value.difference(&self.load(storage)).cloned().collect();
+        let tracked = |sym: &Sym| match sym {
+            Sym::Local(name) => !self.captured.contains(name),
+            Sym::Env(_) | Sym::Backing(_) | Sym::Built(_) | Sym::Result(_) => true,
+            Sym::Param(_) | Sym::Upvalue(_) | Sym::Pointee(_) | Sym::Untracked => false,
+        };
+        if !storage.is_empty() && storage.iter().all(tracked) {
+            for sym in storage {
+                self.hold(sym.clone(), value.clone());
+            }
+        } else {
+            self.sink(&value, Why::Stored(store), at);
         }
     }
 
@@ -839,8 +898,8 @@ impl<'a> Pass<'a> {
             | IrExprKind::Nil
             | IrExprKind::Unit
             | IrExprKind::Unreachable
-            | IrExprKind::Global { .. }
             | IrExprKind::FuncRef { .. } => Set::new(),
+            IrExprKind::Global { .. } => Set::from([Sym::Untracked]),
             IrExprKind::Var(name) => self.holding(&Sym::Local(name.clone())),
             IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures, .. } => {
                 let env = Sym::Env(expr.span);
@@ -979,7 +1038,9 @@ impl<'a> Pass<'a> {
                 if matches!(item, Callable::Extern { .. }) {
                     // C keeps no pointer it is given, but may return one derived from them.
                     let sets = self.eval_all(args);
-                    return sets.iter().flat_map(|s| self.deep(s)).collect();
+                    let mut out: Set = sets.iter().flat_map(|s| self.deep(s)).collect();
+                    out.insert(Sym::Untracked);
+                    return out;
                 }
                 Some(key(item, type_args))
             }
@@ -1008,6 +1069,7 @@ impl<'a> Pass<'a> {
             self.sink(&passed_all, Why::Unknown, callee.span);
             let mut all = held;
             all.extend(passed_all);
+            all.insert(Sym::Untracked);
             return self.deep(&all);
         };
         let mut result = Set::new();
@@ -1031,6 +1093,9 @@ impl<'a> Pass<'a> {
                 let reached = self.union(&self.deep(set), &self.load(set));
                 self.may_grow(&reached, call.span);
             }
+        }
+        if summary.untracked_result {
+            result.insert(Sym::Untracked);
         }
         // The callee may also return storage it makes, holding what it was given.
         if self.can_hold(&call.ty, &mut Vec::new()) {
@@ -1063,7 +1128,7 @@ impl<'a> Pass<'a> {
                 if is_static(&args[0]) { held } else { self.load(&held) }
             }
             ArraySet => {
-                self.eval(&args[0]);
+                let array = self.eval(&args[0]);
                 self.eval(&args[1]);
                 let value = self.eval(&args[2]);
                 match (is_static(&args[0]), root(&args[0])) {
@@ -1071,6 +1136,7 @@ impl<'a> Pass<'a> {
                         self.assigned.entry(root.clone()).or_default().insert(self.path.clone());
                         self.add(&root, value)
                     }
+                    (false, _) => self.store_elements(&array, &value, Store::Element, expr.span),
                     _ => self.sink(&value, Why::Stored(Store::Element), expr.span),
                 }
                 Set::new()
@@ -1079,9 +1145,6 @@ impl<'a> Pass<'a> {
                 // The array keeps its storage, or moves to storage built here holding its elements.
                 let array = self.eval(&args[0]);
                 let value = self.eval(&args[1]);
-                if op == ArrayPush {
-                    self.sink(&value, Why::Stored(Store::Appended), expr.span);
-                }
                 let grown = self.build(expr.span);
                 let root = root(&args[0]);
                 self.growth.insert(expr.span, root);
@@ -1090,6 +1153,19 @@ impl<'a> Pass<'a> {
                 if matches!(&args[0].ty, Type::Array(elem) if self.can_hold(elem, &mut Vec::new())) {
                     let elements = self.load(&array);
                     self.hold(grown.clone(), elements);
+                }
+                if op == ArrayPush {
+                    let storage = self.union(&array, &Set::from([grown.clone()]));
+                    self.store_elements(&storage, &value, Store::Appended, expr.span);
+                    // What the argument makes at each evaluation is appended at once.
+                    let within = |span: &Span| args[1].span.start <= span.start && span.end <= args[1].span.end;
+                    for sym in &value {
+                        if let Sym::Built(span) | Sym::Result(span) = sym {
+                            if within(span) && self.made.get(sym).is_some_and(|at| at.contains(&self.path)) {
+                                self.appended.insert(sym.clone(), expr.span);
+                            }
+                        }
+                    }
                 }
                 self.store(&args[0], &Set::from([grown]));
                 if op == ArrayPush { value } else { Set::new() }
@@ -1183,6 +1259,11 @@ impl<'a> Pass<'a> {
             grows: (0..params)
                 .map(|i| self.grows.contains_key(&Sym::Param(i)) || self.grows.contains_key(&pointee(i)))
                 .collect(),
+            untracked_result: self.deep(&self.returned.keys().cloned().collect()).iter().any(|sym| match sym {
+                Sym::Untracked | Sym::Upvalue(_) => true,
+                Sym::Pointee(of) => matches!(**of, Sym::Upvalue(_)),
+                _ => false,
+            }),
             ..Summary::default()
         };
 
@@ -1201,7 +1282,7 @@ impl<'a> Pass<'a> {
                     Sym::Env(_) | Sym::Backing(_) | Sym::Built(_) | Sym::Result(_) => {
                         self.made.get(&sym).cloned().unwrap_or_default()
                     }
-                    Sym::Param(_) | Sym::Upvalue(_) | Sym::Pointee(_) => continue,
+                    Sym::Param(_) | Sym::Upvalue(_) | Sym::Pointee(_) | Sym::Untracked => continue,
                 };
                 let unsafe_ = made.iter().any(|at| declared.iter().any(|holder| !holder.starts_with(at)));
                 if unsafe_ {
@@ -1335,9 +1416,10 @@ impl<'a> Pass<'a> {
                 },
                 _ => None,
             };
-            let growth = match &sym {
-                Sym::Built(span) if lifetime < path.len() => self.grows_alone(*span, &path[..=lifetime]),
-                _ => false,
+            let growth = lifetime < path.len() && {
+                let outer = &path[..=lifetime];
+                matches!(sym, Sym::Built(span) if self.grows_alone(span, outer))
+                    || self.appended.get(&sym).is_some_and(|push| self.grows_alone(*push, outer))
             };
             sites.push(StackSite { sym, path, lifetime, result, growth, callee });
         }

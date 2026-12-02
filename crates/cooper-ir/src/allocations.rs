@@ -373,7 +373,7 @@ impl<'a> Report<'a> {
                 Sym::Upvalue(name) => format!("what {} points to", local(name)),
                 _ => "it".to_string(),
             },
-            Sym::Env(_) | Sym::Backing(_) | Sym::Built(_) | Sym::Result(_) => "it".to_string(),
+            Sym::Env(_) | Sym::Backing(_) | Sym::Built(_) | Sym::Result(_) | Sym::Untracked => "it".to_string(),
         };
         format!("{subject} {}", self.predicate(function, reason, file, depth))
     }

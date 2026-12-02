@@ -19,7 +19,8 @@ Measured 2026-12-02 on an Apple M5 (ten cores) with Go 1.27, one processor per c
 
 * `results` and `variable_results` allocate nothing on the heap in their loops: results are built in the caller's
   frame or local stack. Go keeps the `Vec3` results on its stack only by inlining.
-* `strings` keeps its strings on the heap, since a string stored into an array escapes.
+* `strings` allocates nothing on the heap: the strings appended to `parts`, and those `split` returns, are on the
+  local stack until the pass of the outer loop ends.
 * Unoptimized `scattered` beats `--release` because stale stack words keep more alive, so the heap goal is larger and
   it collects less often.
 

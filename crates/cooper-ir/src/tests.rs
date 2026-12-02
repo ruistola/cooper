@@ -874,6 +874,36 @@ fn a_loop_frees_what_its_passes_make_unless_an_array_grows_across_them() {
     assert_eq!(found.placements.len(), 1);
 }
 
+#[test]
+fn a_value_stored_into_an_array_escapes_only_with_the_array() {
+    let local = format!("{POINT}func main() {{ let a: Point\n let b: Point\n let ps: Point^[]\n ps.push(&a)\n ps[0] = &b\n read(ps[0]) }}");
+    assert!(heap(&local, "main").is_empty());
+    // Storage the analysis does not follow (a global's, here through a variable and a call's
+    // result) keeps what is stored in it.
+    let global = format!(
+        "{POINT}let kept: Point^[]\nfunc all(): Point^[] {{ return kept }}\n\
+        func main() {{ let a: Point\n let b: Point\n mine := [&b]\n xs := if kept.length() > 0 then kept else mine\n xs[0] = &a\n all()[0] = &b }}"
+    );
+    assert_eq!(heap(&global, "main"), ["a", "b"]);
+    let captured = format!(
+        "{POINT}let kept: Point^[]\n\
+        func main() {{ let a: Point\n let arr: Point^[1]\n kept = arr[..]\n slice := func(): Point^[] {{ return arr[..] }}\n slice()[0] = &a }}"
+    );
+    assert_eq!(heap(&captured, "main"), ["a", "arr"]);
+}
+
+#[test]
+fn what_a_loop_appends_to_an_array_outside_it_stays_on_the_local_stack() {
+    let appended = "func main() { let xs: string[]\n for i in 0..3 do xs.push(\"{i}\")\n xs.length() }";
+    let found = escapes_of(appended).remove("main").expect("main");
+    assert!(found.resets.is_empty());
+    assert_eq!(found.placements.values().collect::<Vec<_>>(), [&Placement::Local, &Placement::Local]);
+    // Made before it is appended, it may not be appended at all, and would pile up.
+    let bound = "func main() { let xs: string[]\n for i in 0..3 do { s := \"{i}\"\n if i > 1 then xs.push(s) }\n xs.length() }";
+    let found = escapes_of(bound).remove("main").expect("main");
+    assert_eq!(found.placements.len(), 1);
+}
+
 // --- allocation report ---
 
 /// The allocation report of a one-file program, each site as `line:column: message`.

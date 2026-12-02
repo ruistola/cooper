@@ -21,7 +21,8 @@
 //! byte buffer, so a slice shares its bytes safely). A string is always valid UTF-8, so a
 //! slice must start and end on a char boundary.
 //!
-//! A `u8[]` also has `utf8()`, which reads the bytes as text.
+//! A `u8[]` also has `utf8()`, which reads the bytes as text, and `pushString(s)`, which
+//! appends a string's bytes.
 //!
 //! The only array type modelled today is the dynamic `T[]`, which carries the full set
 //! including `push`. A fixed-size static array `T[N]` — not yet a distinct type — would
@@ -58,11 +59,15 @@ pub(crate) fn array_method(name: &str, elem: &Type) -> Option<Type> {
         // Room for at least `n` more elements.
         "reserve" => Some(func(vec![index_type()], Type::Unit)),
         // A byte array read as UTF-8 text, copied: `None` unless every byte sequence is valid.
-        "utf8" if matches!(elem, Type::Primitive(name) if name == "u8") => {
-            Some(func(Vec::new(), maybe(Type::Primitive("string".to_string()))))
-        }
+        "utf8" if is_u8(elem) => Some(func(Vec::new(), maybe(Type::Primitive("string".to_string())))),
+        // Appends a string's bytes, growing as `reserve` does.
+        "pushString" if is_u8(elem) => Some(func(vec![Type::Primitive("string".to_string())], Type::Unit)),
         _ => None,
     }
+}
+
+fn is_u8(ty: &Type) -> bool {
+    matches!(ty, Type::Primitive(name) if name == "u8")
 }
 
 fn maybe(ty: Type) -> Type {

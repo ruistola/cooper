@@ -138,6 +138,11 @@ static uint32_t utf8_valid(const unsigned char *p, uint64_t left) {
 /* Whether `len` bytes at `data` are valid UTF-8: 1 if so, 0 if not. */
 int32_t cooper_utf8_valid(const char *data, uint64_t len) {
     for (uint64_t i = 0; i < len;) {
+        uint64_t word;
+        if (len - i >= 8 && (memcpy(&word, data + i, 8), (word & 0x8080808080808080ull) == 0)) {
+            i += 8;
+            continue;
+        }
         uint32_t n = utf8_valid((const unsigned char *)data + i, len - i);
         if (n == 0) return 0;
         i += n;
@@ -165,6 +170,20 @@ void cooper_from_cstring(const char *c, CooperString *out) {
     }
     out->data = data;
     out->len = at;
+}
+
+/* The offset of the first occurrence of the `nlen` bytes at `needle` in the `hlen` bytes at
+   `hay`, or -1 if there is none (`string.find`). */
+int64_t cooper_string_find(const char *hay, int64_t hlen, const char *needle, int64_t nlen) {
+    if (nlen == 0) return 0;
+    if (nlen > hlen) return -1;
+    const char *last = hay + (hlen - nlen);
+    for (const char *p = hay; p <= last; p++) {
+        p = memchr(p, needle[0], (size_t)(last - p) + 1);
+        if (p == NULL) return -1;
+        if (memcmp(p + 1, needle + 1, (size_t)nlen - 1) == 0) return p - hay;
+    }
+    return -1;
 }
 
 /* Whether byte offset `pos` of a string starts a char or is its end: 1 if so, 0 if it is
@@ -257,34 +276,37 @@ typedef struct {
     int32_t printed; /* expanded in the printing pass */
 } FormatEntry;
 
-/* Per-M state (every global of this file): a formatting runs on one M start to end, holding it
-   (cooper_acquire_m) from cooper_format_begin to cooper_format_take. */
-static _Thread_local FormatEntry *format_entries;
-static _Thread_local uint64_t format_capacity;
-static _Thread_local uint64_t format_count;
-static _Thread_local int format_depth;
-static _Thread_local int format_printing;
-static _Thread_local int32_t format_labels;
-static _Thread_local char *format_text;
-static _Thread_local uint64_t format_len;
-static _Thread_local uint64_t format_room;
+/* Per-M state: a formatting runs on one M start to end, holding it (cooper_acquire_m) from
+   cooper_format_begin to cooper_format_take. One thread-local variable, so that each function
+   looks up the thread's state once. */
+static _Thread_local struct {
+    FormatEntry *entries;
+    uint64_t capacity;
+    uint64_t count;
+    int depth;
+    int printing;
+    int32_t labels;
+    char *text;
+    uint64_t len;
+    uint64_t room;
+} format;
 
 static FormatEntry *format_find(const void *p) {
-    if (format_capacity == 0) return NULL;
-    uint64_t mask = format_capacity - 1;
+    if (format.capacity == 0) return NULL;
+    uint64_t mask = format.capacity - 1;
     uint64_t i = ((uint64_t)(uintptr_t)p * 0x9E3779B97F4A7C15ull >> 32) & mask;
-    while (format_entries[i].target && format_entries[i].target != p) i = (i + 1) & mask;
-    return &format_entries[i];
+    while (format.entries[i].target && format.entries[i].target != p) i = (i + 1) & mask;
+    return &format.entries[i];
 }
 
 /* The entry of `p`, added if absent. */
 static FormatEntry *format_entry(const void *p) {
-    if (format_count * 2 >= format_capacity) {
-        FormatEntry *old = format_entries;
-        uint64_t old_capacity = format_capacity;
-        format_capacity = old_capacity ? old_capacity * 2 : 64;
-        format_entries = calloc(format_capacity, sizeof *format_entries);
-        if (format_entries == NULL) cooper_panic("out of memory");
+    if (format.count * 2 >= format.capacity) {
+        FormatEntry *old = format.entries;
+        uint64_t old_capacity = format.capacity;
+        format.capacity = old_capacity ? old_capacity * 2 : 64;
+        format.entries = calloc(format.capacity, sizeof *format.entries);
+        if (format.entries == NULL) cooper_panic("out of memory");
         for (uint64_t i = 0; i < old_capacity; i++) {
             if (old[i].target) *format_find(old[i].target) = old[i];
         }
@@ -293,7 +315,7 @@ static FormatEntry *format_entry(const void *p) {
     FormatEntry *entry = format_find(p);
     if (!entry->target) {
         entry->target = p;
-        format_count++;
+        format.count++;
     }
     return entry;
 }
@@ -301,35 +323,35 @@ static FormatEntry *format_entry(const void *p) {
 /* Start formatting a value: its first (or only) pass. */
 void cooper_format_begin(void) {
     cooper_acquire_m();
-    if (format_count) memset(format_entries, 0, format_capacity * sizeof *format_entries);
-    format_count = 0;
-    format_depth = 0;
-    format_printing = 0;
-    format_labels = 0;
-    format_len = 0;
+    if (format.count) memset(format.entries, 0, format.capacity * sizeof *format.entries);
+    format.count = 0;
+    format.depth = 0;
+    format.printing = 0;
+    format.labels = 0;
+    format.len = 0;
 }
 
 /* Start the printing pass, discarding the first pass's text. */
 void cooper_format_print(void) {
-    format_depth = 0;
-    format_printing = 1;
-    format_len = 0;
+    format.depth = 0;
+    format.printing = 1;
+    format.len = 0;
 }
 
 /* The formatted text, as a fresh string. */
 void cooper_format_take(CooperString *out, int32_t local) {
-    char *data = alloc_in(format_len, NULL, local);
-    if (format_len) memcpy(data, format_text, format_len);
+    char *data = alloc_in(format.len, NULL, local);
+    if (format.len) memcpy(data, format.text, format.len);
     out->data = data;
-    out->len = format_len;
+    out->len = format.len;
     cooper_release_m();
 }
 
 /* Whether to expand the target of the non-null pointer `p`; if so, the expansion ends
    with cooper_format_leave. */
 int32_t cooper_format_enter(const void *p) {
-    if (format_depth >= FORMAT_DEPTH) return 0;
-    if (format_printing) {
+    if (format.depth >= FORMAT_DEPTH) return 0;
+    if (format.printing) {
         FormatEntry *entry = format_find(p);
         if (entry && entry->target && entry->printed) return 0;
         if (entry && entry->target) entry->printed = 1;
@@ -337,25 +359,25 @@ int32_t cooper_format_enter(const void *p) {
         FormatEntry *entry = format_entry(p);
         if (entry->shared++) return 0;
     }
-    format_depth++;
+    format.depth++;
     return 1;
 }
 
 void cooper_format_leave(void) {
-    format_depth--;
+    format.depth--;
 }
 
 /* Append `len` bytes to the text. */
 void cooper_format_text(const char *data, uint64_t len) {
-    if (format_len + len > format_room) {
-        uint64_t room = format_room ? format_room : 256;
-        while (room < format_len + len) room *= 2;
-        format_text = realloc(format_text, room);
-        if (format_text == NULL) cooper_panic("out of memory");
-        format_room = room;
+    if (format.len + len > format.room) {
+        uint64_t room = format.room ? format.room : 256;
+        while (room < format.len + len) room *= 2;
+        format.text = realloc(format.text, room);
+        if (format.text == NULL) cooper_panic("out of memory");
+        format.room = room;
     }
-    if (len) memcpy(format_text + format_len, data, len);
-    format_len += len;
+    if (len) memcpy(format.text + format.len, data, len);
+    format.len += len;
 }
 
 /* Append an integer's decimal text (see cooper_format_int). */
@@ -393,16 +415,16 @@ void cooper_format_quoted(const char *data, uint64_t len) {
 /* Append the label of an expanded target: `#n=` if it is shared, numbered in printing
    order; nothing otherwise. */
 void cooper_format_label(const void *p) {
-    FormatEntry *entry = format_printing ? format_find(p) : NULL;
+    FormatEntry *entry = format.printing ? format_find(p) : NULL;
     if (!entry || !entry->target || entry->shared < 2) return;
-    entry->label = ++format_labels;
+    entry->label = ++format.labels;
     char buffer[16];
     cooper_format_text(buffer, (uint64_t)snprintf(buffer, sizeof buffer, "#%d=", entry->label));
 }
 
 /* Append a target not expanded: its label, or `...` past the depth limit. */
 void cooper_format_reference(const void *p) {
-    FormatEntry *entry = format_printing ? format_find(p) : NULL;
+    FormatEntry *entry = format.printing ? format_find(p) : NULL;
     if (!entry || !entry->target || !entry->label) {
         cooper_format_text("...", 3);
         return;

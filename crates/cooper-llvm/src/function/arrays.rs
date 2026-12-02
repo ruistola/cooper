@@ -181,7 +181,7 @@ impl Emitter<'_, '_> {
             unreachable!("an array intrinsic's first argument is the array");
         };
         let elem = (**elem).clone();
-        if matches!(op, Intrinsic::ArrayPush | Intrinsic::ArrayReserve) {
+        if matches!(op, Intrinsic::ArrayPush | Intrinsic::ArrayReserve | Intrinsic::ArrayPushString) {
             return self.grow_in_place(op, args, &elem, span);
         }
         let writes = matches!(op, Intrinsic::ArraySet | Intrinsic::ArrayElementPtr);
@@ -243,7 +243,7 @@ impl Emitter<'_, '_> {
                     })),
                 }
             }
-            Intrinsic::ArrayPush | Intrinsic::ArrayReserve => unreachable!("handled above"),
+            Intrinsic::ArrayPush | Intrinsic::ArrayReserve | Intrinsic::ArrayPushString => unreachable!("handled above"),
             Intrinsic::ArraySlice { inclusive } => {
                 let start = self.expr(&args[1])?.expect("a bound has a value");
                 let start = self.widen_index(&start, &args[1].ty);
@@ -280,7 +280,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    /// `push` and `reserve`, which change the array at the receiver's place (a temporary's,
+    /// `push`, `reserve`, and `pushString`, which change the array at the receiver's place (a temporary's,
     /// if the receiver is no place). The argument is evaluated after the place and before
     /// the array is read, so an argument that changes the same array is seen.
     fn grow_in_place(&mut self, op: Intrinsic, args: &[IrExpr], elem: &Type, span: Span) -> Result<Option<Value>, CodegenError> {
@@ -311,13 +311,43 @@ impl Emitter<'_, '_> {
         // The array is changed field by field: its data pointer, which needs a write barrier, only when the
         // storage moves, so that pushing into spare capacity writes only the length.
         let header = Place { ptr: self.access_ptr(&place, "@cooper.sink"), nullable: false, ..place };
-        if op == Intrinsic::ArrayPush {
-            self.push(&header, &data, &length, &capacity, &llvm, elem, arg.as_ref(), span);
-        } else {
-            let count = arg.as_ref().expect("a count has a value");
-            self.reserve(&header, &data, &length, &capacity, &llvm, elem, &count.operand, span);
+        match op {
+            Intrinsic::ArrayPush => self.push(&header, &data, &length, &capacity, &llvm, elem, arg.as_ref(), span),
+            Intrinsic::ArrayReserve => {
+                let count = arg.as_ref().expect("a count has a value");
+                self.reserve(&header, &data, &length, &capacity, &llvm, elem, &count.operand, span);
+            }
+            _ => {
+                let (bytes, count) = self.string_parts(arg.as_ref().expect("a string has a value"));
+                self.reserve(&header, &data, &length, &capacity, &llvm, elem, &count, span);
+                self.append_bytes(&header, &length, &bytes, &count);
+            }
         }
         Ok(arg.filter(|_| op == Intrinsic::ArrayPush))
+    }
+
+    /// Append the `count` bytes at `bytes` to the `u8[]` at `header`, of `length` elements, which has
+    /// room for them that it owns (or `count` is 0), and make the room after them its own.
+    fn append_bytes(&mut self, header: &Place, length: &str, bytes: &str, count: &str) {
+        let [copy, done] = ["append", "appended"].map(|label| self.fresh(label));
+        let any = self.assign(&format!("icmp ne i64 {count}, 0"));
+        self.terminate(&format!("br i1 {any}, label %{copy}, label %{done}"));
+        self.start_block(&copy);
+        let storage = self.assign(&format!("load ptr, ptr {}", header.ptr));
+        let room = self.assign(&format!("getelementptr {ARRAY}, ptr {}, i32 0, i32 2", header.ptr));
+        let room = self.assign(&format!("load i64, ptr {room}"));
+        let slot = self.assign(&format!("getelementptr i8, ptr {storage}, i64 {length}"));
+        self.module.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+        self.inst(&format!("call void @llvm.memcpy.p0.p0.i64(ptr {slot}, ptr {bytes}, i64 {count}, i1 false)"));
+        let next = self.assign(&format!("getelementptr i8, ptr {slot}, i64 {count}"));
+        let word = self.ownership_word(&storage, &room, "i8");
+        let next = self.assign(&format!("ptrtoint ptr {next} to i64"));
+        self.inst(&format!("store i64 {next}, ptr {word}"));
+        let longer = self.assign(&format!("add i64 {length}, {count}"));
+        let field = self.assign(&format!("getelementptr {ARRAY}, ptr {}, i32 0, i32 1", header.ptr));
+        self.inst(&format!("store i64 {longer}, ptr {field}"));
+        self.terminate(&format!("br label %{done}"));
+        self.start_block(&done);
     }
 
     /// Point the array at `header` to `storage`, returned by `cooper_array_grow`, with room for

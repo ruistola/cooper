@@ -1,8 +1,10 @@
 # exit: 0
 # stdout: 104 195 h é llo h
 # stdout: h�i
+# stdout: 7 Some("héllo!")
 # A string is always valid UTF-8: `byteAt` reads a byte, slicing works in byte offsets that
-# must start a char, and bytes C hands back that are not valid UTF-8 become U+FFFD.
+# must start a char, and bytes C hands back that are not valid UTF-8 become U+FFFD. A `u8[]`
+# takes a string's bytes with `pushString` and gives them back as text with `utf8`.
 use {
     std.io,
     std.ffi,
@@ -15,4 +17,9 @@ func main() {
     io.println("{s.byteAt(0)} {s.byteAt(1)} {s[0..1]} {s[1..3]} {s[3..]} {s[..1]}")
     let bad: u8[4] = [104, 255, 105, 0]
     io.println(string(strdup(&bad[0])))
+    let bytes: u8[]
+    bytes.pushString(s)
+    bytes.pushString("")
+    bytes.push(u8('!'))
+    io.println("{bytes.length()} {bytes.utf8()}")
 }

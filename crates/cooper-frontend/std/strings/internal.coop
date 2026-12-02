@@ -10,6 +10,7 @@ func isSpace(c: u8): bool {
 }
 
 extern func strtod(text: u8^, end: u8^^): f64
+extern func cooper_string_find(hay: u8^, hayLength: i64, needle: u8^, needleLength: i64): i64
 
 func isDigit(c: u8): bool {
     return u8('0') <= c <= u8('9')
@@ -26,7 +27,7 @@ func digitsEnd(s: string, i: i64): i64 {
 # Cooper programs do not set a C locale, so `strtod` takes `.` as the decimal point.
 func cFloat(s: string): f64 {
     let text: u8[]
-    for i in 0..s.length() do text.push(s.byteAt(i))
+    text.pushString(s)
     text.push(0)
     return strtod(&text[0], nil)
 }

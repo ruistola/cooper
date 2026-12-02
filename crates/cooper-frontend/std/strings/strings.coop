@@ -4,7 +4,7 @@
 # ASCII only, and named so.
 
 (b: Builder^) func write(s: string) {
-    for i in 0..s.length() do b.bytes.push(s.byteAt(i))
+    b.bytes.pushString(s)
 }
 
 # Appends the UTF-8 encoding of a char.
@@ -49,13 +49,8 @@ func join(parts: string[], sep: string): string {
 # The offset of the first occurrence of `sub`, if any. To search on from an offset, slice:
 # `s[from..].find(sub)` is relative to the slice.
 (s: string) func find(sub: string): Maybe i64 {
-    m := sub.length()
-    for i in 0..=s.length() - m do {
-        j := 0
-        while j < m and s.byteAt(i + j) == sub.byteAt(j) do j += 1
-        if j == m then return Some(i)
-    }
-    return None
+    at := cooper_string_find(s.data(), s.length(), sub.data(), sub.length())
+    return if at < 0 then None else Some(at)
 }
 
 (s: string) func contains(sub: string): bool {

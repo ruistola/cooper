@@ -311,6 +311,7 @@ impl<'a> Report<'a> {
                     Intrinsic::Spawn => always("`thread` copies the call's function and arguments to the heap"),
                     Intrinsic::ArrayPush => built("`push` allocates when the array grows"),
                     Intrinsic::ArrayReserve => built("`reserve` allocates when the array grows"),
+                    Intrinsic::ArrayPushString => built("`pushString` allocates when the array grows"),
                     Intrinsic::ArrayCopy => built("`copy` allocates the new array"),
                     Intrinsic::ArrayUtf8 => built("`utf8` allocates the string"),
                     Intrinsic::ToCString => always("`CString(s)` allocates the C string"),

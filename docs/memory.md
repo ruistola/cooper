@@ -53,7 +53,8 @@ sum(rgb[..])                   # a slice is a T[] sharing the elements
 * `for r in s` yields chars; `for (i, r) in s` also yields byte offsets.
 * A `char` is a Unicode scalar value, not a byte and not necessarily one visible character (`é` may be two chars).
   It has comparisons but no arithmetic. `u32(r)` is its value; `string(r)` its text.
-* `u8[]`'s `utf8()` gives a `Maybe string`. Invalid UTF-8 from C becomes U+FFFD.
+* `u8[]`'s `utf8()` gives a `Maybe string`, and `pushString(s)` appends a string's bytes. Invalid UTF-8 from C
+  becomes U+FFFD.
 
 ## Pointers
 

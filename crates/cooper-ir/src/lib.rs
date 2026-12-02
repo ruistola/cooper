@@ -2024,6 +2024,7 @@ impl Lower<'_> {
             "push" => Intrinsic::ArrayPush,
             "copy" => Intrinsic::ArrayCopy,
             "reserve" => Intrinsic::ArrayReserve,
+            "pushString" => Intrinsic::ArrayPushString,
             "utf8" => Intrinsic::ArrayUtf8,
             // Declared in `std.arrays`, so an ordinary method call.
             _ => return Ok(None),

@@ -1066,7 +1066,7 @@ impl<'a> Pass<'a> {
                 }
                 Set::new()
             }
-            ArrayPush | ArrayReserve => {
+            ArrayPush | ArrayReserve | ArrayPushString => {
                 // The array keeps its storage, or moves to storage built here holding its elements.
                 let array = self.eval(&args[0]);
                 let value = self.eval(&args[1]);

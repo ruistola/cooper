@@ -436,6 +436,9 @@ pub enum Intrinsic {
     /// `reserve(n): unit` — make room in place for at least `n` more elements,
     /// reallocating if the array lacks it. Args: `[array, n]`.
     ArrayReserve,
+    /// `pushString(s): unit` on a `u8[]` — append the string's bytes in place, reserving
+    /// room for them first. Args: `[array, string]`.
+    ArrayPushString,
     /// The conversion `CString(s)`: a NUL-terminated heap copy of the string, as a
     /// `std.ffi.CString`. Args: `[string]`.
     ToCString,

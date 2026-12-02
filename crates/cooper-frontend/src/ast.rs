@@ -445,13 +445,15 @@ pub struct FuncDecl {
     pub span: Span,
 }
 
-/// What a file's `#local` and `#noalloc` directives assert, for the compiler to check once it
-/// has decided where each allocation goes. Each keeps the directive's span, where a broken
-/// assertion is reported.
+/// What a file's `#local`, `#noalloc`, and `#test` directives assert, for the compiler to check
+/// once it has decided where each allocation goes, or to run as tests. Each keeps the
+/// directive's span, where a broken assertion is reported.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Contracts {
     pub local: Vec<LocalContract>,
     pub noalloc: Vec<NoallocContract>,
+    /// The spans of the functions marked `#test`.
+    pub tests: Vec<Span>,
 }
 
 /// `#local` on a binding: the variable declared at `binding` stays in its frame, and so does

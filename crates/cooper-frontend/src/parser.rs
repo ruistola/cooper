@@ -26,14 +26,23 @@ mod stmts;
 pub struct ParsedFile {
     pub uses: Vec<UseSpec>,
     pub decls: Vec<Stmt>,
-    /// Whether the file is marked `#private`: its declarations are visible only within
-    /// its module.
-    pub private: bool,
+    pub directives: FileDirectives,
     pub errors: Vec<Diagnostic>,
     /// The documentation comment of each declaration, member, and variant that has one, by
     /// the byte offset where the declaration (or its name) starts.
     pub docs: crate::lexer::Docs,
     pub contracts: Contracts,
+}
+
+/// The directives that apply to a whole file, written before its `use` block.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FileDirectives {
+    /// `#private`: the file's declarations are visible only within its module.
+    pub private: bool,
+    /// `#testOnly`: the file is test code.
+    pub test_only: bool,
+    /// `#testAccess`: test code of other modules sees the file as if it were not `#private`.
+    pub test_access: bool,
 }
 
 /// Parse a token stream into a source file.
@@ -44,7 +53,7 @@ pub fn parse(tokens: Vec<Token>) -> ParsedFile {
 /// [`parse`], keeping the documentation comments `docs` that sit above declarations.
 pub fn parse_with_docs(tokens: Vec<Token>, mut docs: crate::lexer::Docs) -> ParsedFile {
     let mut parser = Parser::new(tokens);
-    let (private, uses, decls) = parser.parse_file();
+    let (directives, uses, decls) = parser.parse_file();
     // Only what documents a declaration, a member, or a variant is kept.
     let mut starts = std::collections::HashSet::new();
     for decl in &decls {
@@ -59,7 +68,7 @@ pub fn parse_with_docs(tokens: Vec<Token>, mut docs: crate::lexer::Docs) -> Pars
     ParsedFile {
         uses,
         decls,
-        private,
+        directives,
         errors: parser.errors,
         docs,
         contracts: parser.contracts,
@@ -354,8 +363,8 @@ impl Parser {
     /// top-level declarations. A `use` appearing after a declaration, a directive after
     /// either, or a non-declaration at top level (a bare expression or control-flow
     /// statement), is a diagnostic — a file is a set of declarations, not a script.
-    fn parse_file(&mut self) -> (bool, Vec<UseSpec>, Vec<Stmt>) {
-        let mut private = false;
+    fn parse_file(&mut self) -> (FileDirectives, Vec<UseSpec>, Vec<Stmt>) {
+        let mut file = FileDirectives::default();
         let mut uses = Vec::new();
         let mut decls = Vec::new();
         let mut seen_decl = false;
@@ -365,7 +374,8 @@ impl Parser {
                 self.advance();
                 continue;
             }
-            if self.peek().kind == Directive && self.peek().text == "#private" {
+            let token = self.peek();
+            if token.kind == Directive && matches!(token.text.as_str(), "#private" | "#testOnly" | "#testAccess") {
                 let directive = self.advance();
                 if seen_decl || !uses.is_empty() {
                     self.error(
@@ -373,7 +383,11 @@ impl Parser {
                         format!("`{}` applies to the whole file and goes before the `use` block", directive.text),
                     );
                 }
-                private = true;
+                match directive.text.as_str() {
+                    "#private" => file.private = true,
+                    "#testOnly" => file.test_only = true,
+                    _ => file.test_access = true,
+                }
                 continue;
             }
             if self.peek().kind == Directive {
@@ -418,7 +432,7 @@ impl Parser {
                 self.advance();
             }
         }
-        (private, uses, decls)
+        (file, uses, decls)
     }
 
     /// The directives prefixing a declaration or statement.
@@ -453,6 +467,16 @@ impl Parser {
                 }
                 ("#noalloc", _) => {
                     self.error(span, "`#noalloc` goes before a module-level function or method");
+                }
+                ("#test", StmtKind::FuncDecl(func)) if top_level && func.receiver.is_none() => {
+                    if func.params.is_empty() && func.return_type.is_none() && func.type_params.is_empty() {
+                        self.contracts.tests.push(func.span);
+                    } else {
+                        self.error(func.name_span, "a test takes no parameters, has no type parameters, and returns nothing");
+                    }
+                }
+                ("#test", _) => {
+                    self.error(span, "`#test` goes before a module-level function");
                 }
                 _ => {
                     self.error(span, format!("`{}` applies to the whole file and goes before the `use` block", directive.text));

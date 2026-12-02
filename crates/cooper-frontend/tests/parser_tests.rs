@@ -329,3 +329,16 @@ fn local_and_noalloc_directives_prefix_what_they_assert_of() {
     err("func f() {\n  #local\n  return\n}", "`#local` goes before the declaration of a local variable");
     err("func f() {\n  #private\n  x := 1\n}", "`#private` applies to the whole file");
 }
+
+#[test]
+fn test_directive_marks_a_function_without_parameters_or_result() {
+    let src = "# Comments may open a file.\n\n#private\n#testOnly\nuse { std.testing }\n#test\nfunc adds() {}\nfunc helper() {}";
+    let (tokens, docs) = lexer::tokenize_with_docs(src).expect("lexing succeeds");
+    let result = parser::parse_with_docs(tokens, docs);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert!(result.directives.private && result.directives.test_only && !result.directives.test_access);
+    assert_eq!(result.contracts.tests, [result.decls[0].span]);
+    err("#test\nfunc f(n: i32) {}", "a test takes no parameters, has no type parameters, and returns nothing");
+    err("#test\n(p: P) func f() {}", "`#test` goes before a module-level function");
+    err("func f() {}\n#testOnly\nfunc g() {}", "`#testOnly` applies to the whole file");
+}

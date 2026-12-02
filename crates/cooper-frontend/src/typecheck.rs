@@ -1132,7 +1132,11 @@ impl<'g> TypeChecker<'g> {
             let subject = self.bare_variant_subject(expected);
             return Some(self.defer_variant(subject, name, None, true, span));
         }
-        self.err(span, format!("undefined variable: {name}"));
+        if self.globals.test_code.contains(name) {
+            self.err(span, format!("`{name}` is test code: only test code can use it"));
+        } else {
+            self.err(span, format!("undefined variable: {name}"));
+        }
         None
     }
 
@@ -1156,7 +1160,11 @@ impl<'g> TypeChecker<'g> {
             self.constants.insert(span, constant.value.clone());
             return Some(constant.ty.clone());
         }
-        self.err(span, format!("module `{module}` exports no item named `{field}`"));
+        if interface.test_code.contains(field) {
+            self.err(span, format!("`{module}.{field}` is visible only to test code"));
+        } else {
+            self.err(span, format!("module `{module}` exports no item named `{field}`"));
+        }
         None
     }
 

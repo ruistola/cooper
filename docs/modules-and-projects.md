@@ -46,31 +46,56 @@ programs that use it); otherwise a module of this project under the module root.
 
 ## Visibility
 
-Everything a module declares is public, except the declarations of a file that starts with `#private`:
+Everything a module declares is public, except the declarations of a file marked `#private`:
 
 * Its functions, methods, variables, constants, and aliases are visible only within the module (tests included).
 * Its structs and unions are **abstract** outside the module: other modules can name, hold, copy, compare, and
   format them, and call the methods other files declare on them, but not access fields, write literals, construct
   variants, or match them.
 
+File directives (`#private`, `#testOnly`, `#testAccess`) go before the file's `use` block, after any opening
+comments.
+
 ## Tests
 
-`cooper test <project-dir | file_test.coop> [name-filter]` builds and runs a project's tests.
+`cooper test <project-dir | file.coop> [name-filter]` builds and runs a project's tests.
 
 ```
-# mathx/mathx_test.coop
+# mathx/math.coop
 use { std.testing }
 
-func testAdd() {
-  testing.check(add(2, 3) == 5, "2 + 3")
+func add(a: i32, b: i32): i32 { return a + b }
+
+#test
+func addsNegatives() {
+  testing.check(add(-2, 3) == 1, "-2 + 3")
 }
 ```
 
-* A test is a function named `test` followed by a capital letter or digit, with no parameters or result, in a file
-  ending in `_test.coop`. It belongs to its directory's module and sees all of it. Other functions there are helpers.
+* `#test` marks a test: a module-level function with no parameters or result. It can be in any file of the module
+  and sees all of the module.
+* A file marked `#testOnly` is test code: helpers, and tests. A module whose files are all `#testOnly` holds helpers
+  for the tests of other modules; only `#testOnly` files can `use` it.
+* Test code, the tests and the `#testOnly` files, is visible only to test code. `build` and `run` leave it out;
+  `check` and `test` check the program without it first, so production code cannot depend on it.
+* `#testAccess` on a `#private` file makes it public to test code in other modules. It is for hooks such as a reset
+  of module state or an initializer with test arguments: the module can call them in production, other modules
+  only in tests.
+
+```
+# counter/state.coop
+# Module state, and a reset for the tests of other modules.
+
+#private
+#testAccess
+
+let count: i32 = 0
+
+func reset() { count = 0 }
+```
+
 * `testing.check(ok, message)` and `testing.fail(message)` fail a test, reporting their source location. A panic
   fails it too.
-* `build` and `run` leave test files out; `check` includes them. A library needs no `main` to be tested.
-* Each test runs in its own process, so a failure ends only that test. The filter selects tests whose name contains
-  it. The exit status is nonzero if any test failed.
-* Not yet: parallel runs, timeouts, set-up and tear-down, benchmarks.
+* Each test runs in its own process, so a failure ends only that test, and module state starts afresh in each. The
+  filter selects tests whose name (`module.function`) contains it. The exit status is nonzero if any test failed.
+* Not yet: parallel runs, timeouts, subtests, benchmarks.

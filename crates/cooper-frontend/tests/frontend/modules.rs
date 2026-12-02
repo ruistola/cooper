@@ -491,3 +491,62 @@ fn private_is_a_file_directive_before_the_use_block() {
         "`#private` applies to the whole file and goes before the `use` block",
     );
 }
+
+/// The diagnostics of a program with test code: `counter` keeps its state in a `#private`
+/// `#testAccess` file, and `main` has a test case beside its production code, `extra`, and a
+/// `#testOnly` file of helpers and tests.
+fn test_code_diags(extra: &str) -> Vec<String> {
+    use cooper_frontend::{Module, Project, ProjectKind, SourceFile};
+    let counter = Module::new(
+        "counter",
+        vec![
+            SourceFile::new("counter", "func next(): i32 {\n  state.n += 1\n  return state.n\n}"),
+            SourceFile::new(
+                "state",
+                "#private\n#testAccess\nstruct State {\n  n: i32,\n}\nlet state: State\nfunc reset() {\n  state.n = 0\n}",
+            ),
+        ],
+    );
+    let main = format!("use {{\n  counter,\n}}\nfunc main() {{\n  counter.next()\n}}\n#test\nfunc nextCounts() {{\n  reset()\n}}\n{extra}");
+    let checks = "#testOnly
+use {
+  counter,
+}
+func reset() {
+  counter.reset()
+  counter.state = counter.State{n: 0}
+}
+#test
+func resets() {
+  reset()
+}";
+    let main = Module::new("main", vec![SourceFile::new("main", &main), SourceFile::new("checks", checks)]);
+    let project = Project::new("tests", ProjectKind::Program, vec![counter, main]);
+    cooper_frontend::analyze_project(&project).into_iter().map(|d| d.message).collect()
+}
+
+#[test]
+fn test_code_is_visible_only_to_test_code() {
+    let diags = test_code_diags("");
+    assert!(diags.is_empty(), "expected no errors, got: {diags:?}");
+    let uses = [
+        ("func f() {\n  reset()\n}", "`reset` is test code: only test code can use it"),
+        ("func f() {\n  nextCounts()\n}", "`nextCounts` is test code"),
+        ("func f() {\n  counter.reset()\n}", "`counter.reset` is visible only to test code"),
+        ("func f(s: counter.State): i32 {\n  return s.n\n}", "State is abstract outside module counter"),
+    ];
+    for (extra, error) in uses {
+        let diags = test_code_diags(extra);
+        assert!(diags.iter().any(|m| m.contains(error)), "{extra}: expected {error:?}, got: {diags:?}");
+    }
+}
+
+#[test]
+fn a_module_of_test_code_is_used_only_from_test_files() {
+    let helpers = ("testutil", "#testOnly\nfunc helper() {\n}");
+    project_ok(&[helpers, ("main", "func main() {\n}"), ("checks", "#testOnly\nuse {\n  testutil,\n}\n#test\nfunc t() {\n  testutil.helper()\n}")]);
+    project_err(
+        &[helpers, ("main", "use {\n  testutil,\n}\nfunc main() {\n}\n#test\nfunc t() {\n  testutil.helper()\n}")],
+        "module `testutil` is test code: only `#testOnly` files can use it",
+    );
+}

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use cooper_cli::{BuildError, Loaded, Options};
 use cooper_frontend::{Diagnostic, Project};
 
-const USAGE: &str = "usage: cooper check [--allocations] <source-file.coop | project-dir>\n       cooper <build|run> [--nil-panic] [--release] <source-file.coop | project-dir>\n       cooper test [--nil-panic] [--release] <project-dir | file_test.coop> [name-filter]";
+const USAGE: &str = "usage: cooper check [--allocations] <source-file.coop | project-dir>\n       cooper <build|run> [--nil-panic] [--release] <source-file.coop | project-dir>\n       cooper test [--nil-panic] [--release] <project-dir | source-file.coop> [name-filter]";
 
 /// The command-line driver. `check` reports diagnostics (or, with `--allocations`, the
 /// program's heap allocations), `build` produces an
@@ -38,9 +38,7 @@ fn main() -> ExitCode {
         eprintln!("--allocations is an option of `check`\n{USAGE}");
         return ExitCode::FAILURE;
     }
-    // `check` and `test` read the test sources too, but the allocation report is of the program `build` builds.
-    let load = if matches!(command.as_str(), "check" | "test") && !allocations { cooper_cli::load_with_tests } else { cooper_cli::load };
-    let loaded = match load(Path::new(path)) {
+    let loaded = match cooper_cli::load(Path::new(path)) {
         Ok(loaded) => loaded,
         Err(error) => {
             eprintln!("{error}");
@@ -80,7 +78,7 @@ fn test(loaded: &Loaded, options: Options, filter: Option<&str>) -> ExitCode {
         }
     };
     if built.tests.is_empty() {
-        println!("no tests: a test is a function `testName()` in a `*_test.coop` file");
+        println!("no tests: a test is a function marked `#test`");
         return ExitCode::SUCCESS;
     }
     let (mut passed, mut failed) = (0, 0);

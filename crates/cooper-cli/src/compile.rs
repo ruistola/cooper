@@ -90,19 +90,19 @@ pub fn build(project: &Project, native: &Native, build_dir: &Path, options: Opti
     link(project, &program, native, build_dir, options, &project.manifest.name)
 }
 
-/// Check `project` as building it would, short of generating code: the frontend's checks, and
-/// when its files use `#local` or `#noalloc`, those directives, of the program `main` starts
-/// and of the test program.
+/// Check `project` as building it and its tests would, short of generating code: the frontend's
+/// checks, and when its files use `#local` or `#noalloc`, those directives, of the program `main`
+/// starts and of the test program.
 pub fn check(project: &Project) -> Result<(), BuildError> {
     let project = &cooper_frontend::stdlib::with_source_modules(project);
-    let checked = cooper_frontend::check_project(project).map_err(BuildError::Diagnostics)?;
+    let checked = cooper_frontend::check_tests(project).map_err(BuildError::Diagnostics)?;
     if checked.files.iter().all(|f| f.contracts.local.is_empty() && f.contracts.noalloc.is_empty()) {
         return Ok(());
     }
     if project.manifest.kind != ProjectKind::Library {
         lower(&checked, &cooper_ir::Entry::Main, project)?;
     }
-    let tests = discover_tests(&checked)?;
+    let tests = discover_tests(&checked);
     if !tests.is_empty() {
         lower(&checked, &cooper_ir::Entry::Tests(tests), project)?;
     }
@@ -143,13 +143,13 @@ pub struct TestBuild {
     pub tests: Vec<String>,
 }
 
-/// Build the test program of `project`, which holds its `*_test.coop` sources: every function
-/// `testName()` of those files is a test. The executable runs one test, chosen by the
-/// `COOPER_TEST` environment variable, and exits with status 0 if it returns.
+/// Build the test program of `project`: every function marked `#test` is a test. The executable
+/// runs one test, chosen by the `COOPER_TEST` environment variable, and exits with status 0 if it
+/// returns.
 pub fn build_tests(project: &Project, native: &Native, build_dir: &Path, options: Options) -> Result<TestBuild, BuildError> {
     let project = &cooper_frontend::stdlib::with_source_modules(project);
-    let checked = cooper_frontend::check_project(project).map_err(BuildError::Diagnostics)?;
-    let tests = discover_tests(&checked)?;
+    let checked = cooper_frontend::check_tests(project).map_err(BuildError::Diagnostics)?;
+    let tests = discover_tests(&checked);
     let names = tests.iter().map(|t| match t {
         cooper_frontend::resolve::Callable::Func { module, name } => format!("{module}.{name}"),
         _ => unreachable!("a test is a function"),
@@ -164,30 +164,18 @@ pub fn build_tests(project: &Project, native: &Native, build_dir: &Path, options
     Ok(TestBuild { executable, tests: names })
 }
 
-/// The tests of a checked project: the functions named `test` and a capital letter or digit
-/// (`testParse`) in its `*_test.coop` files, which take nothing and return nothing.
-fn discover_tests(checked: &cooper_frontend::CheckedProject) -> Result<Vec<cooper_frontend::resolve::Callable>, BuildError> {
+/// The functions of a checked project marked `#test`.
+fn discover_tests(checked: &cooper_frontend::CheckedProject) -> Vec<cooper_frontend::resolve::Callable> {
     use cooper_frontend::ast::StmtKind;
-    let mut tests = Vec::new();
-    let mut errors = Vec::new();
-    for file in checked.files.iter().filter(|f| f.name.ends_with(crate::loader::TEST_SUFFIX)) {
-        for decl in &file.decls {
-            let StmtKind::FuncDecl(func) = &decl.kind else { continue };
-            let named = func.name.strip_prefix("test").and_then(|rest| rest.chars().next());
-            if func.receiver.is_some() || !named.is_some_and(|c| c.is_uppercase() || c.is_ascii_digit()) {
-                continue;
+    let tests = checked.files.iter().flat_map(|file| {
+        file.decls.iter().filter_map(move |decl| match &decl.kind {
+            StmtKind::FuncDecl(func) if file.contracts.tests.contains(&decl.span) => {
+                Some(cooper_frontend::resolve::Callable::Func { module: file.module.to_string(), name: func.name.clone() })
             }
-            if !func.params.is_empty() || func.return_type.is_some() || !func.type_params.is_empty() {
-                errors.push(
-                    Diagnostic::error(func.name_span, "a test function takes no parameters, has no type parameters, and returns nothing")
-                        .in_file(&file.name),
-                );
-                continue;
-            }
-            tests.push(cooper_frontend::resolve::Callable::Func { module: file.module.to_string(), name: func.name.clone() });
-        }
-    }
-    if errors.is_empty() { Ok(tests) } else { Err(BuildError::Diagnostics(errors)) }
+            _ => None,
+        })
+    });
+    tests.collect()
 }
 
 /// Compile and link `program` into the executable `name` in `build_dir`.

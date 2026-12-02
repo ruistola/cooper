@@ -115,6 +115,9 @@ pub struct Globals {
     /// Type aliases in scope, by local spelling, to the type each names. An alias is
     /// transparent: it is the type itself, so nothing after resolution sees it.
     pub aliases: HashMap<String, Type>,
+    /// The names declared by the module's code that only test code can see, which the
+    /// production view leaves out; for a better diagnostic when production code uses one.
+    pub test_code: HashSet<String>,
     /// The aliases this module declares, by name, to the span of the declaration, whether
     /// resolved yet or not.
     alias_spans: HashMap<String, Span>,

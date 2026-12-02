@@ -14,6 +14,9 @@
 //! Imports are file-scoped: each file is resolved and checked against the module's united
 //! declarations plus its own `use` bindings, so a module bound in one file is invisible
 //! in its siblings.
+//!
+//! A project is analyzed in up to two views: its production code, then with its test code
+//! (see [`View`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,12 +34,9 @@ use crate::{semantic, typecheck};
 /// induced the edge so a cycle can be reported at the source that closes it.
 type Edges = Vec<HashMap<usize, (Span, String)>>;
 
-/// Analyze every module of `project`, returning all diagnostics. Modules are parsed
-/// first; if any file fails to lex or parse the analysis stops there, since a
-/// missing declaration would cascade into spurious cross-module errors. Otherwise
-/// the dependency graph is ordered and each module resolved and checked in turn.
+/// Analyze every module of `project` as [`check_tests`] does, returning all diagnostics.
 pub fn analyze(project: &Project) -> Vec<Diagnostic> {
-    check(project).err().unwrap_or_default()
+    check_tests(project).err().unwrap_or_default()
 }
 
 /// One type-checked source file: its module, name, and declarations, the symbol table
@@ -61,19 +61,44 @@ pub struct CheckedProject {
     pub defs: TypeDefs,
 }
 
-/// Analyze `project` as [`analyze`] does, returning its checked form when it is free
-/// of diagnostics — the input to lowering — and every diagnostic otherwise. A file that
-/// fails to lex or parse stops the analysis there, since a missing declaration would
-/// cascade into spurious errors elsewhere.
+/// Which code an analysis sees. Test code, the `#testOnly` files and the `#test` functions,
+/// exists only in the tests' view, so the production view rejects any use of it from other
+/// code. In the tests' view, `#testAccess` makes a `#private` file public: production code
+/// cannot have relied on that, since the production view is checked first.
+#[derive(Clone, Copy)]
+enum View {
+    Production,
+    Tests,
+}
+
+/// Analyze the production code of `project`, returning its checked form when it is free of
+/// diagnostics — the input to lowering — and every diagnostic otherwise. Modules are parsed
+/// first; if any file fails to lex or parse the analysis stops there, since a missing
+/// declaration would cascade into spurious errors elsewhere. Otherwise the dependency graph
+/// is ordered and each module resolved and checked in turn.
 pub fn check(project: &Project) -> Result<CheckedProject, Vec<Diagnostic>> {
-    let project = &crate::stdlib::with_source_modules(project);
-    let (parsed, errors) = parse_modules(project);
-    if !errors.is_empty() {
-        return Err(errors);
+    check_view(project, View::Production).map(|(checked, _)| checked)
+}
+
+/// [`check`], then analyze `project` with its test code, returning that checked form.
+pub fn check_tests(project: &Project) -> Result<CheckedProject, Vec<Diagnostic>> {
+    let (checked, has_test_code) = check_view(project, View::Production)?;
+    if !has_test_code {
+        return Ok(checked);
     }
-    let (diagnostics, checked) = analyze_parsed(parsed);
+    check_view(project, View::Tests).map(|(checked, _)| checked)
+}
+
+/// [`check`] in `view`, also saying whether `project` has test code.
+fn check_view(project: &Project, view: View) -> Result<(CheckedProject, bool), Vec<Diagnostic>> {
+    let project = &crate::stdlib::with_source_modules(project);
+    let parsed = parse_modules(project, view);
+    if !parsed.errors.is_empty() {
+        return Err(parsed.errors);
+    }
+    let (diagnostics, checked) = analyze_parsed(parsed.modules, &parsed.test_modules);
     if diagnostics.is_empty() {
-        Ok(checked)
+        Ok((checked, parsed.has_test_code))
     } else {
         Err(diagnostics)
     }
@@ -88,21 +113,34 @@ pub struct Analysis {
     pub project: CheckedProject,
 }
 
-/// Analyze `project` for a tool that works on code as it is being written: parse errors
-/// do not stop the analysis, and the checked form is returned however many diagnostics
-/// there are, so that hover, go-to-definition, and documentation keep working in a file
-/// with an error in it. A module whose declarations do not resolve has no checked files.
+/// Analyze `project` with its test code for a tool that works on code as it is being written:
+/// parse errors do not stop the analysis, and the checked form is returned however many
+/// diagnostics there are, so that hover, go-to-definition, and documentation keep working in a
+/// file with an error in it. A module whose declarations do not resolve has no checked files.
+/// The diagnostics are the production view's, or when it has none, the tests' view's.
 pub fn analyze_lenient(project: &Project) -> Analysis {
     let project = &crate::stdlib::with_source_modules(project);
-    let (parsed, mut diagnostics) = parse_modules(project);
-    let (more, checked) = analyze_parsed(parsed);
-    diagnostics.extend(more);
-    Analysis { diagnostics, project: checked }
+    let lenient = |view| {
+        let parsed = parse_modules(project, view);
+        let (more, checked) = analyze_parsed(parsed.modules, &parsed.test_modules);
+        let mut diagnostics = parsed.errors;
+        diagnostics.extend(more);
+        (Analysis { diagnostics, project: checked }, parsed.has_test_code)
+    };
+    let (production, has_test_code) = lenient(View::Production);
+    if !has_test_code {
+        return production;
+    }
+    let (mut tests, _) = lenient(View::Tests);
+    if !production.diagnostics.is_empty() {
+        tests.diagnostics = production.diagnostics;
+    }
+    tests
 }
 
 /// Analyze parsed modules: the checked files of every module that resolved, and the
 /// diagnostics of the dependency graph and each module.
-fn analyze_parsed(mut parsed: Vec<ParsedModule>) -> (Vec<Diagnostic>, CheckedProject) {
+fn analyze_parsed(mut parsed: Vec<ParsedModule>, test_modules: &HashSet<ModulePath>) -> (Vec<Diagnostic>, CheckedProject) {
     let standard = crate::stdlib::interfaces();
     let known: HashSet<ModulePath> = parsed
         .iter()
@@ -110,7 +148,7 @@ fn analyze_parsed(mut parsed: Vec<ParsedModule>) -> (Vec<Diagnostic>, CheckedPro
         .chain(standard.iter().map(|(path, _)| path.clone()))
         .collect();
 
-    let (mut edges, mut diags) = build_edges(&parsed, &known);
+    let (mut edges, mut diags) = build_edges(&parsed, &known, test_modules);
     // Every module sees the methods of the built-in types, so follows their home modules,
     // except that a home follows only the homes listed before it.
     let homes: Vec<Option<usize>> =
@@ -183,6 +221,8 @@ fn analyze_parsed(mut parsed: Vec<ParsedModule>) -> (Vec<Diagnostic>, CheckedPro
 struct ParsedModule {
     path: ModulePath,
     files: Vec<ParsedFile>,
+    /// The names of the test code the production view leaves out ([`Globals::test_code`]).
+    test_code: HashSet<String>,
 }
 
 /// One parsed source file: its file-scoped `use` bindings and its declarations,
@@ -190,28 +230,62 @@ struct ParsedModule {
 struct ParsedFile {
     name: String,
     source: String,
-    /// Whether the file is marked `#private`.
-    private: bool,
+    directives: parser::FileDirectives,
     uses: Vec<UseSpec>,
     decls: Vec<Stmt>,
     docs: crate::lexer::Docs,
     contracts: crate::ast::Contracts,
 }
 
-/// Parse every file of every module, returning the parsed modules and every lex and parse
+/// Parse every file of every module, keeping the code `view` sees, with every lex and parse
 /// diagnostic (each tagged with its file). A file that fails to lex is an empty one.
-fn parse_modules(project: &Project) -> (Vec<ParsedModule>, Vec<Diagnostic>) {
-    let mut parsed = Vec::with_capacity(project.modules.len());
-    let mut errors = Vec::new();
+fn parse_modules(project: &Project, view: View) -> Parsed {
+    let mut parsed = Parsed { modules: Vec::with_capacity(project.modules.len()), ..Default::default() };
     for module in &project.modules {
-        let (files, module_errors) = parse_module_files(module);
-        errors.extend(module_errors);
-        parsed.push(ParsedModule {
-            path: module.path.clone(),
-            files,
-        });
+        let (mut files, module_errors) = parse_module_files(module);
+        parsed.errors.extend(module_errors);
+        parsed.has_test_code |= files.iter().any(|file| file.directives.test_only || !file.contracts.tests.is_empty());
+        let mut test_code = HashSet::new();
+        match view {
+            View::Production => {
+                let (tests, mut files_kept): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| file.directives.test_only);
+                test_code.extend(declared_names(&tests));
+                test_code.extend(declared_names(files_kept.iter().filter(|file| file.directives.private && file.directives.test_access)));
+                for file in &mut files_kept {
+                    let tests = std::mem::take(&mut file.contracts.tests);
+                    file.decls.retain(|decl| match &decl.kind {
+                        StmtKind::FuncDecl(func) if tests.contains(&decl.span) => {
+                            test_code.insert(func.name.clone());
+                            false
+                        }
+                        _ => true,
+                    });
+                }
+                if files_kept.is_empty() && !module.files.is_empty() {
+                    parsed.test_modules.insert(module.path.clone());
+                    continue;
+                }
+                files = files_kept;
+            }
+            View::Tests => {
+                for file in &mut files {
+                    file.directives.private &= !file.directives.test_access;
+                }
+            }
+        }
+        parsed.modules.push(ParsedModule { path: module.path.clone(), files, test_code });
     }
-    (parsed, errors)
+    parsed
+}
+
+/// The parsed modules of a project, as [`parse_modules`] gives them.
+#[derive(Default)]
+struct Parsed {
+    modules: Vec<ParsedModule>,
+    errors: Vec<Diagnostic>,
+    /// The modules that are all test code, left out of the production view.
+    test_modules: HashSet<ModulePath>,
+    has_test_code: bool,
 }
 
 /// Lex and parse each source file of `module`, keeping each file's `use` bindings and
@@ -228,7 +302,7 @@ fn parse_module_files(module: &Module) -> (Vec<ParsedFile>, Vec<Diagnostic>) {
                 files.push(ParsedFile {
                     name: file.name.clone(),
                     source: file.source.clone(),
-                    private: false,
+                    directives: Default::default(),
                     uses: Vec::new(),
                     decls: Vec::new(),
                     docs: crate::lexer::Docs::new(),
@@ -242,7 +316,7 @@ fn parse_module_files(module: &Module) -> (Vec<ParsedFile>, Vec<Diagnostic>) {
         files.push(ParsedFile {
             name: file.name.clone(),
             source: file.source.clone(),
-            private: parsed.private,
+            directives: parsed.directives,
             uses: parsed.uses,
             decls: parsed.decls,
             docs: parsed.docs,
@@ -257,9 +331,13 @@ fn named_module(spec: &UseSpec, known: &HashSet<ModulePath>) -> Option<ModulePat
     Some(ModulePath(spec.path.clone())).filter(|path| known.contains(path))
 }
 
-/// The diagnostic for a `use` path that names no module: an item of a module, which is
-/// reached through the module instead, or nothing.
-fn unknown_use(spec: &UseSpec, known: &HashSet<ModulePath>) -> Diagnostic {
+/// The diagnostic for a `use` path that names no module: a module of test code, used from
+/// production code; an item of a module, which is reached through the module instead; or nothing.
+fn unknown_use(spec: &UseSpec, known: &HashSet<ModulePath>, test_modules: &HashSet<ModulePath>) -> Diagnostic {
+    let path = ModulePath(spec.path.clone());
+    if test_modules.contains(&path) {
+        return Diagnostic::error(spec.span, format!("module `{path}` is test code: only `#testOnly` files can use it"));
+    }
     let (item, module) = spec.path.split_last().expect("a use path has at least one segment");
     let module = ModulePath(module.to_vec());
     if known.contains(&module) {
@@ -276,6 +354,7 @@ fn unknown_use(spec: &UseSpec, known: &HashSet<ModulePath>) -> Diagnostic {
 fn build_edges(
     parsed: &[ParsedModule],
     known: &HashSet<ModulePath>,
+    test_modules: &HashSet<ModulePath>,
 ) -> (Edges, Vec<Diagnostic>) {
     let index_of: HashMap<&ModulePath, usize> =
         parsed.iter().enumerate().map(|(i, m)| (&m.path, i)).collect();
@@ -285,7 +364,7 @@ fn build_edges(
         for file in &module.files {
             for spec in &file.uses {
                 let Some(target) = named_module(spec, known) else {
-                    diags.push(unknown_use(spec, known).in_file(&file.name));
+                    diags.push(unknown_use(spec, known, test_modules).in_file(&file.name));
                     continue;
                 };
                 if let Some(&j) = index_of.get(&target) {
@@ -438,10 +517,11 @@ fn analyze_module(
     let mut interface = Globals::default();
     interface.module = module_name.clone();
     interface.defs = defs.clone();
+    interface.test_code = module.test_code.clone();
     crate::stdlib::provide(&mut interface);
     for file in &module.files {
         let mut file_diags = Vec::new();
-        resolve::declare_types(&mut interface, &file.decls, file.private, &mut file_diags);
+        resolve::declare_types(&mut interface, &file.decls, file.directives.private, &mut file_diags);
         diags.extend(file_diags.into_iter().map(|d| d.in_file(&file.name)));
     }
     let overlays: Vec<_> = file_imports.iter().map(|imports| (imports.overlay(&interface), &imports.modules)).collect();
@@ -502,7 +582,7 @@ fn analyze_module(
 /// declare, and without their methods. The private files' types stay, abstract (see
 /// [`TypeDefs::is_abstract_in`]).
 fn exported(mut interface: Globals, files: &[ParsedFile]) -> Globals {
-    for stmt in files.iter().filter(|file| file.private).flat_map(|file| &file.decls) {
+    for stmt in files.iter().filter(|file| file.directives.private).flat_map(|file| &file.decls) {
         match &stmt.kind {
             StmtKind::FuncDecl(func) => match &func.receiver {
                 None => {
@@ -552,7 +632,7 @@ pub(crate) fn receiver_owner(ty: &TypeExpr, interface: &Globals) -> Option<TypeI
 /// types, free functions, module-level variables, and constants. Methods are keyed by receiver,
 /// not by a bare name, so they never collide with a module's name. Used to reject a `use`
 /// whose module name would shadow one of the module's own declarations.
-fn declared_names(files: &[ParsedFile]) -> HashSet<String> {
+fn declared_names<'a>(files: impl IntoIterator<Item = &'a ParsedFile>) -> HashSet<String> {
     let mut names = HashSet::new();
     for file in files {
         for stmt in &file.decls {

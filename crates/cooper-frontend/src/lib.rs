@@ -7,8 +7,9 @@
 //! errors, so diagnostics stay meaningful rather than cascading, while within a
 //! phase collection continues past the first error. [`analyze`] is a thin
 //! convenience wrapping a single source snippet as a one-module program.
-//! [`check_project`] runs the same pipeline and, for a clean project, hands back its
-//! checked form for lowering.
+//! [`check_project`] runs the same pipeline over a project's production code and, for a clean
+//! project, hands back its checked form for lowering; [`check_tests`] does the same with the
+//! project's test code included.
 
 pub mod ast;
 mod builtins;
@@ -45,15 +46,20 @@ pub fn analyze(source: &str) -> Vec<Diagnostic> {
     analyze_project(&Project::snippet(source))
 }
 
-/// Run the full frontend over every module of `project`, resolving the module
-/// dependency graph and checking each module against its dependencies' interfaces.
+/// Run the full frontend over every module of `project`, test code included, resolving the
+/// module dependency graph and checking each module against its dependencies' interfaces.
 pub fn analyze_project(project: &Project) -> Vec<Diagnostic> {
     modules::analyze(project)
 }
 
-/// Run the full frontend over `project`, returning its checked form — every file's
-/// declarations, symbol table, and checker tables — when it is free of diagnostics,
-/// and every diagnostic otherwise.
+/// Run the full frontend over the production code of `project`, returning its checked form —
+/// every file's declarations, symbol table, and checker tables — when it is free of
+/// diagnostics, and every diagnostic otherwise.
 pub fn check_project(project: &Project) -> Result<CheckedProject, Vec<Diagnostic>> {
     modules::check(project)
+}
+
+/// [`check_project`], then the same with the test code of `project`, returning that checked form.
+pub fn check_tests(project: &Project) -> Result<CheckedProject, Vec<Diagnostic>> {
+    modules::check_tests(project)
 }

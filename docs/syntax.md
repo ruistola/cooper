@@ -8,16 +8,20 @@ covers the rules behind them.
 * `# text` is a comment, to the end of the line. The space matters: `#name` is a directive.
 * A comment block directly above a declaration is its documentation, as in Go. A blank line detaches it. Tools show
   it; other comments are dropped.
-* A directive only adds a check; deleting one never changes what a correct program does. An unknown directive is
-  an error.
+* Directives add checks and limit visibility. Deleting one never changes what a program that still compiles does.
+  An unknown directive is an error.
 
 | Directive | Placement | Asserts |
 |---|---|---|
-| `#private` | first line of a file | the file's declarations are visible only within its module ([Visibility](./modules-and-projects.md#visibility)) |
+| `#private` | file | the file's declarations are visible only within its module ([Visibility](./modules-and-projects.md#visibility)) |
+| `#testAccess` | file | with `#private`: test code of other modules sees the file as public ([Tests](./modules-and-projects.md#tests)) |
+| `#testOnly` | file | the file is test code (same) |
 | `#local` | before a local variable's declaration | the variable stays in its frame ([Allocation directives](./memory.md#allocation-directives)) |
 | `#noalloc` | before a module-level function or method | it allocates nothing on the heap (same) |
+| `#test` | before a module-level function | the function is a test that passes ([Tests](./modules-and-projects.md#tests)) |
 
-A directive goes after the doc comment, on the lines above its target or earlier on the same line:
+A file directive goes before the file's `use` block and declarations, after any opening comments. Any other
+directive goes after the doc comment, on the lines above its target or earlier on the same line:
 
 ```
 # The next state, computed without allocating.

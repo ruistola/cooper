@@ -11,4 +11,4 @@ mod compile;
 mod loader;
 
 pub use compile::{allocations, build, build_tests, check, BuildError, Options, TestBuild};
-pub use loader::{load, load_project, load_with_tests, LoadError, Loaded, Native};
+pub use loader::{load, load_project, LoadError, Loaded, Native};

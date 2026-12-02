@@ -34,7 +34,8 @@ only reports diagnostics, and `cooper test dir` runs the tests of a project
 | `a && b`, `a \|\| b` | `a and b`, `a or b` (`!a` is prefix not) |
 | `i++`, `i--` | `i += 1`, `i -= 1` |
 | `// comment` | `# comment` (with the space: `#name` is a directive) |
-| `pub fn`, `private`, Go's capitalization | everything is public; a file starting with `#private` is visible only within its module |
+| `pub fn`, `private`, Go's capitalization | everything is public; a file marked `#private` is visible only within its module |
+| `#[test] fn`, `func TestX(t *testing.T)` | `#test` before a `func name()` in any file of the module ([Tests](./modules-and-projects.md#tests)) |
 | `null`, `None` for a missing pointer | `nil` |
 | `cond ? a : b` | `if cond then a else b` (an expression; `else` is required) |
 | `t.0` on a tuple | destructure: `(a, b) := t` |
@@ -120,8 +121,8 @@ kind := match n with {               # integer, bool, tuple, struct, or sum-type
 ## Lexical structure
 
 * Comments run from `#` to the end of the line, and need a space after the `#`: `#name` is a
-  directive ([Syntax](./syntax.md#comments-documentation-directives)): `#private`, `#local`, or
-  `#noalloc`. Source is UTF-8; only comments, strings, and
+  directive ([Syntax](./syntax.md#comments-documentation-directives)): `#private`, `#testOnly`,
+  `#testAccess`, `#local`, `#noalloc`, or `#test`. Source is UTF-8; only comments, strings, and
   char literals (`'x'`, `'\n'`, `'\u{1F600}'`) may hold non-ASCII text.
 * Identifiers are `[A-Za-z_][A-Za-z0-9_]*`. Types are PascalCase, constants are
   SCREAMING_SNAKE_CASE, and everything else is camelCase. Casing matters to the compiler only in patterns (below).
@@ -147,8 +148,9 @@ choice. `ident`, `number`, and `string` are tokens. Lists are comma-separated wi
 optional trailing comma.
 
 ```
-file       ::= "#private"? useBlock* decl*                # #private: visible only within the module
-directive  ::= "#local" | "#noalloc"                  # prefixes a local variable's declaration | a module-level func
+file       ::= fileDirective* useBlock* decl*
+fileDirective ::= "#private" | "#testOnly" | "#testAccess"   # visibility, test code (Modules and Projects)
+directive  ::= "#local" | "#noalloc" | "#test"        # prefixes a local variable's declaration | a module-level func
 useBlock   ::= "use" "{" useItem* "}"                 # items: comma-separated
 useItem    ::= path ("as" ident)?                     # a module
 path       ::= ident ("." ident)*

@@ -362,7 +362,7 @@ pub(crate) fn hole_end(rest: &[u8]) -> Option<usize> {
 }
 
 /// The names of the compiler directives.
-pub const DIRECTIVES: [&str; 3] = ["private", "local", "noalloc"];
+pub const DIRECTIVES: [&str; 6] = ["private", "testOnly", "testAccess", "local", "noalloc", "test"];
 
 /// A lexed token: its kind, the exact source slice it spans, and that span.
 #[derive(Debug, Clone)]

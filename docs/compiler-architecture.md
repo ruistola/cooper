@@ -36,7 +36,7 @@ Most files start with a `//!` comment explaining their design. This document is 
 |---|---|
 | `lib.rs` | entry points: `analyze_project`, `check_project`, `analyze`, `analyze_lenient` (for tools) |
 | `project.rs` | the input model: manifest, modules, source files |
-| `modules.rs` | module graph, `use` resolution, interfaces, `#private` |
+| `modules.rs` | module graph, `use` resolution, interfaces, `#private`, the production and test views |
 | `lexer.rs` | tokens (`logos`) |
 | `parser.rs`, `parser/` | recursive descent with Pratt expressions, error recovery, semicolon inference, directive placement |
 | `ast.rs` | `{ kind, span }` nodes with closed `*Kind` enums |
@@ -87,7 +87,7 @@ The standard library's source is `cooper-frontend/std/<module>/`.
 |---|---|
 | `main.rs` | the `cooper` command: `check`, `build`, `run`, `test` |
 | `loader.rs` | filesystem to `Project` |
-| `compile.rs` | build: frontend, IR, backend, then `clang` |
+| `compile.rs` | build: frontend, IR, backend, then `clang`; the test program |
 
 ## Build
 

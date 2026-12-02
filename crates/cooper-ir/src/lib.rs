@@ -23,6 +23,7 @@ mod init;
 mod ir;
 mod mono;
 mod rename;
+mod specialize;
 
 pub use allocations::{allocations, contracts, Allocation};
 pub use escape::{Destination, Escapes, Placement, Site, Storage};
@@ -211,7 +212,8 @@ pub fn lower_program_for(project: &CheckedProject, entry: &Entry) -> Result<Prog
         .cloned()
         .collect();
     let functions = monomorphize_from(&functions, &roots).map_err(ProgramError::Mono)?;
-    let mut functions = format::expand_formatting(functions, &project.defs);
+    let functions = format::expand_formatting(functions, &project.defs);
+    let mut functions = specialize::specialize(functions, &roots);
     escape::analyze(&mut functions, &project.defs);
     Ok(Program {
         functions,
@@ -713,10 +715,10 @@ impl Lower<'_> {
         // A generic function's variable holds only its environment; each use supplies
         // the code of its instantiation.
         if !func.type_params.is_empty() {
-            let IrExprKind::Closure { captures, .. } = closure.kind else {
+            let IrExprKind::Closure { item, captures, .. } = closure.kind else {
                 unreachable!("lifting yields a closure");
             };
-            closure.kind = IrExprKind::GenericClosure { captures };
+            closure.kind = IrExprKind::GenericClosure { item, captures };
         }
         let ty = closure.ty.clone();
         let var = |kind| IrExpr {

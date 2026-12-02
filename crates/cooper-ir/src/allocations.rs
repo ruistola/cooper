@@ -254,7 +254,7 @@ impl<'a> Report<'a> {
                 Some((span, message))
             };
             let site = match &expr.kind {
-                IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures }
+                IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures, .. }
                     if !captures.is_empty()
                         && !escapes.stack_envs.contains(&span)
                         && !placed(Storage::Env(span))
@@ -505,6 +505,7 @@ fn callable(item: &Callable) -> String {
         Callable::Extern { name } => format!("`{name}`"),
         Callable::Formatter { .. } => "a formatter".to_string(),
         Callable::Initializer { name, .. } => format!("the initializer of `{name}`"),
+        Callable::Specialized { base, .. } => callable(base),
     }
 }
 

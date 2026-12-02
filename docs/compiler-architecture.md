@@ -198,6 +198,18 @@ arguments exceed a size bound. `lower_program` runs lowering and monomorphizatio
 whole project, producing a `Program` of concrete functions plus the `TypeDefs` a backend needs
 for layout.
 
+**Specialization** (`specialize.rs`) runs after monomorphization, before escape analysis, which
+otherwise has to assume that a call through a function value keeps everything it passes. A call
+through a variable whose function value is known becomes direct: a named function's call, or a
+call of a function literal's lifted function with the environment the variable holds
+(`Instantiate`). Such a variable is bound once, to a function literal, a named function, or
+another such variable, and is never assigned again, has no address taken, and is not captured.
+A call that passes known function values to parameters that the callee calls or passes on,
+and never assigns, calls a copy of the callee specialized on them
+(`Callable::Specialized`), in which those parameters are such variables, one copy per callee
+and set of values. The copy still takes the function value, for its environment. Functions no
+longer reached are dropped.
+
 **The runtime stays behind the IR boundary.** Runtime-touching operations (allocation, array
 growth, copies) are abstract typed *intrinsics*, not runtime calls. A backend realises them
 under whatever memory and concurrency model it adopts, so those choices need no IR change.

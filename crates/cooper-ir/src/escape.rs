@@ -843,31 +843,21 @@ impl<'a> Pass<'a> {
             | IrExprKind::Global { .. }
             | IrExprKind::FuncRef { .. } => Set::new(),
             IrExprKind::Var(name) => self.holding(&Sym::Local(name.clone())),
-            IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures } => {
+            IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures, .. } => {
                 let env = Sym::Env(expr.span);
                 self.made.entry(env.clone()).or_default().insert(self.path.clone());
                 self.addressed.extend(captures.iter().cloned());
                 self.hold(env.clone(), captures.iter().map(|c| Sym::Local(c.clone())).collect());
-                if let IrExprKind::Closure { item, type_args, .. } = &expr.kind {
-                    let closure = key(item, type_args);
-                    let literal = self.by_key.get(&closure).map(|&index| &self.all[index]);
-                    if let (Some(summary), Some(literal)) = (self.summaries.get(&closure).cloned(), literal) {
-                        let env = literal.env.as_deref().unwrap_or_default();
-                        let why = |sym| Why::Captured { closure: closure.clone(), sym };
-                        for index in summary.captured_escapes {
-                            let local = Sym::Local(captures[index].clone());
-                            self.sink(&Set::from([local]), why(Sym::Local(env[index].name.clone())), expr.span);
-                        }
-                        for index in summary.upvalue_escapes {
-                            let value = self.holding(&Sym::Local(captures[index].clone()));
-                            self.sink(&value, why(Sym::Upvalue(env[index].name.clone())), expr.span);
-                        }
-                        for index in summary.upvalue_pointee_escapes {
-                            let pointee = self.load(&self.holding(&Sym::Local(captures[index].clone())));
-                            let upvalue = Box::new(Sym::Upvalue(env[index].name.clone()));
-                            self.sink(&pointee, why(Sym::Pointee(upvalue)), expr.span);
-                        }
+                let closures: Vec<String> = match &expr.kind {
+                    IrExprKind::Closure { item, type_args, .. } => vec![key(item, type_args)],
+                    // Every instance of a generic nested function shares the environment.
+                    IrExprKind::GenericClosure { item, .. } => {
+                        self.all.iter().filter(|f| f.item == *item).map(|f| key(&f.item, &f.type_args)).collect()
                     }
+                    _ => unreachable!("matched above"),
+                };
+                for closure in closures {
+                    self.capture(&closure, captures, expr.span);
                 }
                 Set::from([env])
             }
@@ -943,6 +933,27 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// Let escape what the closure `closure` (by [`key`]), capturing `captures`, lets escape of them.
+    fn capture(&mut self, closure: &str, captures: &[String], at: Span) {
+        let literal = self.by_key.get(closure).map(|&index| &self.all[index]);
+        let (Some(summary), Some(literal)) = (self.summaries.get(closure).cloned(), literal) else { return };
+        let env = literal.env.as_deref().unwrap_or_default();
+        let why = |sym| Why::Captured { closure: closure.to_string(), sym };
+        for index in summary.captured_escapes {
+            let local = Sym::Local(captures[index].clone());
+            self.sink(&Set::from([local]), why(Sym::Local(env[index].name.clone())), at);
+        }
+        for index in summary.upvalue_escapes {
+            let value = self.holding(&Sym::Local(captures[index].clone()));
+            self.sink(&value, why(Sym::Upvalue(env[index].name.clone())), at);
+        }
+        for index in summary.upvalue_pointee_escapes {
+            let pointee = self.load(&self.holding(&Sym::Local(captures[index].clone())));
+            let upvalue = Box::new(Sym::Upvalue(env[index].name.clone()));
+            self.sink(&pointee, why(Sym::Pointee(upvalue)), at);
+        }
+    }
+
     /// The set a method bound to `receiver` holds, and the one passed as its receiver: the
     /// receiver's own address when the method takes a pointer and `receiver` is a variable.
     fn method_receiver(&mut self, receiver: &IrExpr, method: &str) -> Set {
@@ -967,6 +978,10 @@ impl<'a> Pass<'a> {
                 let method = key(item, type_args);
                 passed.push(self.method_receiver(receiver, &method));
                 Some(method)
+            }
+            IrExprKind::Instantiate { closure, item, type_args } => {
+                self.eval(closure);
+                Some(key(item, type_args))
             }
             _ => None,
         };

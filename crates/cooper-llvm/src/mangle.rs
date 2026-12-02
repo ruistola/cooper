@@ -13,6 +13,7 @@
 //!            | "L" item <decimal> "_"     the nth function literal lifted from item
 //!            | "S" <decimal> "_"          the formatter of the nth type the program formats
 //!            | "V" path ident             the initializer of a module-level variable
+//!            | "X" item <decimal> "_"     the nth copy of item specialized on function values
 //! path     ::= "N" ident+ "E"             module path segments
 //! ident    ::= <decimal byte length> <bytes>
 //! type     ::= "p" ident                  primitive, by name (p3i32)
@@ -84,6 +85,11 @@ fn item(out: &mut String, item: &Callable) {
         }
         Callable::Formatter { index } => {
             write!(out, "S{index}_").expect("writing to a String cannot fail");
+        }
+        Callable::Specialized { base, index } => {
+            out.push('X');
+            self::item(out, base);
+            write!(out, "{index}_").expect("writing to a String cannot fail");
         }
     }
 }

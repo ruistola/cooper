@@ -563,7 +563,8 @@ fn instances_of<'f>(functions: &'f [Function], name: &str) -> Vec<&'f Function> 
             Callable::Closure { .. }
             | Callable::Extern { .. }
             | Callable::Formatter { .. }
-            | Callable::Initializer { .. } => false,
+            | Callable::Initializer { .. }
+            | Callable::Specialized { .. } => false,
         })
         .collect()
 }
@@ -699,7 +700,8 @@ fn escapes_of(source: &str) -> std::collections::HashMap<String, Escapes> {
     let (decls, globals, checked) = check(source);
     let functions = lower_module("main", &decls, &globals, &checked).expect("program lowers");
     let roots: Vec<Callable> = functions.iter().map(|f| f.item.clone()).filter(|i| !matches!(i, Callable::Closure { .. })).collect();
-    let mut functions = monomorphize_from(&functions, &roots).expect("program monomorphizes");
+    let functions = monomorphize_from(&functions, &roots).expect("program monomorphizes");
+    let mut functions = specialize::specialize(functions, &roots);
     escape::analyze(&mut functions, &Default::default());
     functions
         .into_iter()
@@ -733,6 +735,19 @@ fn an_address_used_only_for_a_call_that_keeps_nothing_stays_in_the_frame() {
 /// Where the escape analysis puts the storage `storage` of a function of a program on the local stack, if it does.
 fn placement(source: &str, function: &str, storage: Storage) -> Option<Placement> {
     escapes_of(source).remove(function).unwrap_or_else(|| panic!("no function {function}")).placements.get(&storage).copied()
+}
+
+#[test]
+fn what_a_known_function_value_is_passed_escapes_only_if_its_body_lets_it() {
+    // `each` is compiled for the literal, so its call of `f` is a call of the literal.
+    let source = format!(
+        "{POINT}func each(ps: Point^[], f: func(Point^)) {{ for p in ps do f(p) }}\n\
+         func main() {{ let a: Point\n each([&a], func(p: Point^) {{ p.bump() }}) }}"
+    );
+    assert!(heap(&source, "main").is_empty());
+    // A generic nested function lets escape what it captures in each of its instances.
+    let generic = format!("{POINT}let kept: Point^\nfunc f() {{ let a: Point\n func keep T (v: T): T {{ kept = &a\n return v }}\n keep(1) }}\nfunc main() {{ f() }}");
+    assert_eq!(heap(&generic, "f"), ["a"]);
 }
 
 #[test]
@@ -973,8 +988,15 @@ func main() {
     #local ys := [3, 4]
     keep(&ys[0])
     refill(&xs)
-    io.println(\"{total(xs)} {apply(f)}\")
+    io.println(\"{total(xs)} {apply(f)} {apply(held)} {increment(1)}\")
+}
+#noalloc
+func increment(n: i32): i32 {
+    add := func(x: i32): i32 { return x + n }
+    return add(n)
 }";
+    // `apply` breaks its directive through `held` alone: the copy compiled for `f` calls the literal, which does
+    // not allocate. `increment` calls its literal through the variable.
     assert_eq!(
         broken(source),
         [

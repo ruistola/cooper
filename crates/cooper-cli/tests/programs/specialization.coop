@@ -1,0 +1,57 @@
+# exit: 0
+# stdout: 21 12 10
+# stdout: 90 10 5 1
+# stdout: 6765 49 3 s
+# stdout: 60
+# stdout: 8
+# stdout: deferred
+# Calls passing known function values, which compile to copies of the callee specialized on them:
+# literals with their environments, named functions, values passed on to further calls and through
+# recursion, and a parameter the callee assigns, which it cannot be specialized on.
+use { std.io, std.arrays }
+
+struct Point { x: i64, y: i64 }
+
+func apply(f: func(i64): i64, x: i64): i64 { return f(x) }
+func twice(f: func(i64): i64, x: i64): i64 { return apply(f, apply(f, x)) }
+func double(x: i64): i64 { return x * 2 }
+
+func reassigning(f: func(i64): i64, x: i64): i64 {
+    f = double
+    return f(x)
+}
+
+func sumWith(ps: Point^[], f: func(Point^): i64): i64 {
+    total := 0
+    for p in ps do total += f(p)
+    return total
+}
+
+func main() {
+    defer io.println("deferred")
+    k := 10
+    io.println("{twice(func(x: i64): i64 { return x + k }, 1)} {twice(double, 3)} {reassigning(func(x: i64): i64 { return x + 1 }, 5)}")
+
+    xs := [5, 3, 9, 1, 7]
+    ys := xs.map(func(x: i64): i64 { return x * k })
+    ys.sortBy(func(a: i64, b: i64): bool { return a > b })
+    xs.sortBy(func(a: i64, b: i64): bool { return a < b })
+    io.println("{ys[0]} {ys[4]} {ys.length()} {xs[0]}")
+
+    func fib(n: i64): i64 {
+        if n < 2 then return n
+        return fib(n - 1) + fib(n - 2)
+    }
+    func square(n: i64): i64 { return n * n }
+    func id T (x: T): T { return x }
+    io.println("{fib(20)} {apply(square, 7)} {id(3)} {id("s")}")
+
+    # Each pass makes a closure of its own.
+    total := 0
+    for i in 1..4 do total += apply(func(x: i64): i64 { return x * i }, 10)
+    io.println("{total}")
+
+    a := Point{x: 1, y: 2}
+    b := Point{x: 2, y: 3}
+    io.println("{sumWith([&a, &b], func(p: Point^): i64 { return p.x + p.y })}")
+}

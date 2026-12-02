@@ -130,7 +130,7 @@ impl Renamer {
             | IrExprKind::Global { .. }
             | IrExprKind::FuncRef { .. } => {}
             IrExprKind::Var(name) => self.resolve(name),
-            IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures } => {
+            IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures, .. } => {
                 captures.iter_mut().for_each(|name| self.resolve(name));
             }
             IrExprKind::Instantiate { closure: operand, .. }

@@ -108,9 +108,11 @@ copy of the array, on its local stack, and `refill` would not allocate.
   literal's storage. It says nothing of what the variable points to later, such as the storage a `push` grows.
 * `#noalloc`, before a module-level function or method, asserts that neither it nor anything it calls allocates on
   the heap. Every site the report lists counts, in the function and in everything it calls, the standard library
-  included. A call of a function value counts too, since the compiler does not know what it calls; so does calling
-  a local function literal through its variable. A generic function is checked in every instance the program
-  uses. What a function returns counts at the call that puts it on the heap, not in the function that returns it.
+  included. A call of a function value counts too, unless the compiler knows which function it calls: a function
+  literal or named function bound to a variable that is never assigned again, or passed to a parameter that the
+  callee does not assign, in which case the callee is compiled for that function, as a generic function is for
+  its type arguments. A generic function is checked in every instance the program uses, and so is each such copy.
+  What a function returns counts at the call that puts it on the heap, not in the function that returns it.
   Storage on the local stack does not count, though it goes to the heap when the local stack is out of room. A
   `#noalloc` function can still be stopped by a collection another thread starts.
 

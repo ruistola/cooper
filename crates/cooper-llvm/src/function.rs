@@ -749,7 +749,7 @@ impl Emitter<'_, '_> {
                 type_args,
                 captures,
             } => self.closure(Some(&mangle::symbol(item, type_args)), captures, span).map(Some),
-            IrExprKind::GenericClosure { captures } => self.closure(None, captures, span).map(Some),
+            IrExprKind::GenericClosure { captures, .. } => self.closure(None, captures, span).map(Some),
             IrExprKind::Instantiate {
                 closure,
                 item,

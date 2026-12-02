@@ -43,6 +43,10 @@ pub enum Callable {
     /// The function that evaluates the initializer of the module-level variable `name`
     /// of `module` and stores it.
     Initializer { module: String, name: String },
+    /// The copy of `base` that compilation makes for calls passing it known function values
+    /// (see `cooper-ir`'s `specialize`): the `index`th such copy in the program. No name
+    /// resolves to one.
+    Specialized { base: Box<Callable>, index: u32 },
 }
 
 /// A module-level variable: the module that declares it and its declared type.

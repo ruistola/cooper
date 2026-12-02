@@ -281,10 +281,10 @@ pub enum IrExprKind {
         type_args: Vec<Type>,
         captures: Vec<String>,
     },
-    /// The environment of a generic nested function, as a function value without code:
-    /// its variable holds this, and each use makes an [`Instantiate`](Self::Instantiate)
+    /// The environment of the generic nested function `item`, as a function value without
+    /// code: its variable holds this, and each use makes an [`Instantiate`](Self::Instantiate)
     /// from it. `captures` are as for `Closure`.
-    GenericClosure { captures: Vec<String> },
+    GenericClosure { item: Callable, captures: Vec<String> },
     /// The function value of the lifted generic nested function `item` instantiated at
     /// `type_args`, sharing the environment of `closure`, the value of its variable.
     Instantiate {

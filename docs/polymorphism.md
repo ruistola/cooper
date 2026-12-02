@@ -17,6 +17,8 @@ process(myMockRead)                      # any matching function
 
 A function value is a code pointer and an environment pointer, so a polymorphic call costs
 one indirect call (see [Methods and Functions](./methods-and-functions.md#runtime-representation)).
+Where the compiler knows which function is passed, such as a function literal or a named
+function written at the call, it compiles the callee for that function and calls it directly.
 Satisfaction is structural and checked at the call site: a function of the wrong signature
 is a type error.
 

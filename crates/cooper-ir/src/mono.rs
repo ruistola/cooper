@@ -64,6 +64,7 @@ fn item_name(item: &Callable) -> String {
         Callable::Closure { parent, index } => format!("{}.{index}", item_name(parent)),
         Callable::Formatter { index } => format!("formatter {index}"),
         Callable::Initializer { name, .. } => format!("initializer of {name}"),
+        Callable::Specialized { base, .. } => item_name(base),
     }
 }
 

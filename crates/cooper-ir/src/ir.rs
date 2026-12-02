@@ -476,6 +476,10 @@ pub enum Intrinsic {
     /// A value formatted as a hole's format spec asks. Args: `[value]`. After
     /// [`lower_program`], it is expanded into the intrinsics below and `string(x)`.
     Format(FormatSpec),
+    /// An interpolated string: its pieces, each a string or a value to format as
+    /// `string(x)` does, joined. Args: the pieces. After [`lower_program`], it is
+    /// expanded into appends to the formatting buffer.
+    Interpolate,
     /// An integer's digits in `radix`, a negative one as its two's complement bits.
     /// Args: `[integer]`.
     FormatRadix(Radix),

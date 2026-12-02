@@ -1,4 +1,4 @@
-//! Formatting: `string(x)` for every type.
+//! Formatting: `string(x)` for every type, and interpolated strings.
 //!
 //! A number or `bool` converts to text in the backend. Every other conversion to
 //! `string` is expanded here, after monomorphization, when every type is concrete: a
@@ -12,10 +12,15 @@
 //! to by its label afterwards: `#1=&Node{value: 1, next: &Node{value: 2, next: #1}}`.
 //! Finding those targets takes a first pass over the value, whose text is discarded. A
 //! target nested too deeply is `...`.
+//!
+//! An interpolated string appends its pieces to the same buffer, so that only its result
+//! and the pieces that need the buffer for themselves allocate, and its literal pieces
+//! are folded into the text at compile time.
 
 use super::*;
 
 use cooper_frontend::ast::Align;
+use cooper_frontend::types::is_integer;
 
 /// Expand every conversion to `string` in `functions`, returning them with the
 /// formatting functions they need appended.
@@ -66,8 +71,74 @@ impl Formatters<'_> {
                 let value = args.pop().expect("a formatted value");
                 *expr = self.format_spec(value, &spec, file, span);
             }
+            IrExprKind::Intrinsic {
+                op: Intrinsic::Interpolate,
+                args,
+            } => {
+                let pieces = std::mem::take(args);
+                *expr = self.interpolate(pieces, file, span);
+            }
             _ => {}
         }
+    }
+
+    /// An interpolated string's pieces appended to the formatting buffer, which then
+    /// gives the string. Literals are folded into the text. A piece that needs the buffer
+    /// for itself (a value that formats in two passes, or a string a spec formats) is
+    /// made into a string of its own first, with its own span, so that escape analysis
+    /// places it apart from the result.
+    fn interpolate(&mut self, pieces: Vec<IrExpr>, file: &str, span: Span) -> IrExpr {
+        let mut before = Vec::new();
+        let mut appends = Vec::new();
+        let mut pending = String::new();
+        for (i, piece) in pieces.into_iter().enumerate() {
+            if let Some(folded) = literal_text(&piece) {
+                pending.push_str(&folded);
+                continue;
+            }
+            if !pending.is_empty() {
+                appends.push(append_text(&std::mem::take(&mut pending), span));
+            }
+            let piece = match piece.kind {
+                IrExprKind::Convert(operand) if is_scalar(&operand.ty) => *operand,
+                _ => piece,
+            };
+            let ty = piece.ty.clone();
+            let is_var = matches!(piece.kind, IrExprKind::Var(_));
+            // A char inside a value is quoted, so only `string(c)` gives its bare text.
+            let is_char = matches!(&ty, Type::Primitive(name) if name == "char");
+            let direct = if is_scalar(&ty) {
+                !is_char
+            } else {
+                is_var && !stdlib::is_c_string(&ty) && !reaches_pointer(self.defs, &ty, &mut Vec::new())
+            };
+            if is_string(&ty) && is_var {
+                appends.push(append(Intrinsic::FormatText, piece));
+            } else if direct {
+                appends.push(self.append(&ty, piece, file, span));
+            } else {
+                let name = format!("fmt.piece.{i}");
+                let own = piece.span;
+                let value = if is_string(&ty) {
+                    piece
+                } else if is_char {
+                    IrExpr { kind: IrExprKind::Convert(Box::new(piece)), ty: string_type(), span: own }
+                } else {
+                    self.format_value(piece, file, own)
+                };
+                before.push(let_stmt(&name, value, own));
+                appends.push(append(Intrinsic::FormatText, var(&name, &string_type(), span)));
+            }
+        }
+        if appends.is_empty() {
+            return text(&pending, span);
+        }
+        if !pending.is_empty() {
+            appends.push(append_text(&pending, span));
+        }
+        before.push(expr_stmt(intrinsic(Intrinsic::FormatBegin, Vec::new(), Type::Unit, span)));
+        before.extend(appends);
+        block(before, intrinsic(Intrinsic::FormatTake, Vec::new(), string_type(), span))
     }
 
     /// `value` formatted as `spec` asks: its digits in a radix, a float's to a
@@ -445,6 +516,21 @@ fn text(s: &str, span: Span) -> IrExpr {
         kind: IrExprKind::Str(s.to_string()),
         ty: string_type(),
         span,
+    }
+}
+
+/// The text of a literal piece of an interpolated string, as `string(x)` gives it.
+fn literal_text(piece: &IrExpr) -> Option<String> {
+    match &piece.kind {
+        IrExprKind::Str(s) => Some(s.clone()),
+        IrExprKind::Bool(b) => Some(b.to_string()),
+        IrExprKind::Int(v) if is_integer(&piece.ty) => Some(v.to_string()),
+        IrExprKind::Unary { op: UnaryOp::Neg, operand } if is_integer(&piece.ty) => match operand.kind {
+            IrExprKind::Int(0) => Some("0".to_string()),
+            IrExprKind::Int(v) => Some(format!("-{v}")),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

@@ -250,6 +250,15 @@ fn constant(value: &ConstValue, ty: Type, span: Span) -> IrExpr {
     }
 }
 
+/// Whether `expr` is a literal that formatting can fold into an interpolated string's text.
+fn is_literal(expr: &IrExpr) -> bool {
+    match &expr.kind {
+        IrExprKind::Int(_) | IrExprKind::Bool(_) | IrExprKind::Str(_) => true,
+        IrExprKind::Unary { op: UnaryOp::Neg, operand } => matches!(operand.kind, IrExprKind::Int(_)),
+        _ => false,
+    }
+}
+
 /// The module-level variables a file's top-level declarations declare.
 fn file_variables(file: &str, decls: &[Stmt], globals: &Globals) -> Vec<Variable> {
     decls
@@ -1443,7 +1452,8 @@ impl Lower<'_> {
 
     /// An interpolated string, its positional holes filled by `args` in order: each
     /// hole's value and each argument is evaluated once, in that order, then formatted
-    /// as `string(x)` formats it and joined with the text.
+    /// as `string(x)` formats it and joined with the text, by an [`Intrinsic::Interpolate`]
+    /// when there is more than one piece.
     fn interpolated(&self, parts: &[StrPart], args: &[Expr], string: &Type, span: Span) -> Result<IrExpr, LowerError> {
         let node = |kind| IrExpr {
             kind,
@@ -1451,7 +1461,11 @@ impl Lower<'_> {
             span,
         };
         let mut stmts = Vec::new();
+        // A literal is left in place, where formatting can fold it into the text.
         let mut bind = |value: IrExpr| {
+            if is_literal(&value) {
+                return value;
+            }
             let name = format!("fmt.{}.{}", span.start, stmts.len());
             let var = IrExpr {
                 kind: IrExprKind::Var(name.clone()),
@@ -1479,36 +1493,40 @@ impl Lower<'_> {
             filled.push(bind(self.expr(arg)?));
         }
         let (mut holes, mut filled) = (holes.into_iter(), filled.into_iter());
-        // `string(x)`, or the formatting `spec` asks for.
-        let formatted = |value: IrExpr, spec: &Option<FormatSpec>| match spec {
-            None => node(IrExprKind::Convert(Box::new(value))),
-            Some(spec) => node(IrExprKind::Intrinsic {
-                op: Intrinsic::Format(*spec),
-                args: vec![value],
-            }),
+        // A piece is text, a value to format as `string(x)` does, or a value formatted
+        // as its `spec` asks.
+        let spec_formatted = |value: IrExpr, spec: &Option<FormatSpec>| match spec {
+            None => value,
+            Some(spec) => IrExpr {
+                span: value.span,
+                kind: IrExprKind::Intrinsic {
+                    op: Intrinsic::Format(*spec),
+                    args: vec![value],
+                },
+                ty: string.clone(),
+            },
         };
-        let mut out: Option<IrExpr> = None;
+        let mut pieces = Vec::new();
         for part in parts {
-            let piece = match part {
+            pieces.push(match part {
                 StrPart::Text(text) if text.is_empty() => continue,
                 StrPart::Text(text) => {
                     node(IrExprKind::Str(decode_escapes(text).map_err(|_| LowerError::MalformedLiteral(span))?))
                 }
-                StrPart::Hole { spec, .. } => formatted(holes.next().expect("bound above"), spec),
+                StrPart::Hole { spec, .. } => spec_formatted(holes.next().expect("bound above"), spec),
                 StrPart::Positional { spec, .. } => {
-                    formatted(filled.next().expect("the checker matched holes and arguments"), spec)
+                    spec_formatted(filled.next().expect("the checker matched holes and arguments"), spec)
                 }
-            };
-            out = Some(match out {
-                None => piece,
-                Some(left) => node(IrExprKind::Binary {
-                    op: BinaryOp::Add,
-                    lhs: Box::new(left),
-                    rhs: Box::new(piece),
-                }),
             });
         }
-        let result = out.unwrap_or_else(|| node(IrExprKind::Str(String::new())));
+        let result = match pieces.len() {
+            0 => node(IrExprKind::Str(String::new())),
+            1 => node(IrExprKind::Convert(Box::new(pieces.pop().expect("one piece")))),
+            _ => node(IrExprKind::Intrinsic {
+                op: Intrinsic::Interpolate,
+                args: pieces,
+            }),
+        };
         if stmts.is_empty() {
             return Ok(result);
         }

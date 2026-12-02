@@ -1143,7 +1143,7 @@ impl<'a> Pass<'a> {
             }
             // Formatting reads what it is given and keeps nothing.
             FormatBegin | FormatPrint | FormatText | FormatQuoted | FormatScalar | FormatEnter | FormatLeave
-            | FormatLabel | FormatReference | Format(_) => {
+            | FormatLabel | FormatReference | Format(_) | Interpolate => {
                 self.eval_all(args);
                 Set::new()
             }

@@ -66,7 +66,7 @@ The standard library's source is `cooper-frontend/std/<module>/`.
 | `rename.rs` | unique local names, for escape analysis |
 | `escape.rs` | escape analysis: frame, local stack, caller's storage, or heap |
 | `allocations.rs` | the allocation report and the `#local`/`#noalloc` checks |
-| `format.rs` | `string(x)` for every type, as generated formatter functions |
+| `format.rs` | `string(x)` for every type, as generated formatter functions; interpolated strings |
 
 ### `cooper-llvm`
 

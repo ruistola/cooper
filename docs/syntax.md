@@ -65,6 +65,8 @@ io.println("{greet("bob")} \{literal}")    # a hole may hold strings and braces
 
 * A hole is one expression on one line. A string on its own in a hole is spliced as is; inside a value it is quoted
   (`"{[name]}"` gives `["Q"]`).
+* An interpolated string is built in one buffer, not piece by piece. Holes holding literals or constants are part of
+  the text at compile time.
 * An empty hole `{}` is positional: it takes the next extra argument of `io.print`, `io.println`, or `fmt.format`.
   The template must be a literal, and the counts must match at compile time.
 

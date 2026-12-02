@@ -6,7 +6,6 @@
  * process exit status. It also implements the operations generated code calls into.
  */
 
-#include <inttypes.h>
 #include "cooper.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -190,13 +189,35 @@ static void string_of(const char *text, int len, CooperString *out, int32_t loca
     out->len = (uint64_t)len;
 }
 
-/* The decimal text of an integer: `value` as signed when `is_signed`, otherwise as the
-   unsigned number with the same bits. */
+/* The decimal text of an integer, `value` as signed when `is_signed`, otherwise as the
+   unsigned number with the same bits, written to the end of `text`: returns where it starts.
+   Two digits at a time, as snprintf's locale handling costs more than the digits. */
+static char *int_text(int64_t value, int32_t is_signed, char text[24]) {
+    static const char pairs[] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+                                "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+                                "8081828384858687888990919293949596979899";
+    int negative = is_signed && value < 0;
+    uint64_t n = negative ? 0 - (uint64_t)value : (uint64_t)value;
+    char *at = text + 24;
+    while (n >= 100) {
+        at -= 2;
+        memcpy(at, pairs + n % 100 * 2, 2);
+        n /= 100;
+    }
+    if (n >= 10) {
+        at -= 2;
+        memcpy(at, pairs + n * 2, 2);
+    } else {
+        *--at = (char)('0' + n);
+    }
+    if (negative) *--at = '-';
+    return at;
+}
+
 void cooper_format_int(int64_t value, int32_t is_signed, CooperString *out, int32_t local) {
-    char text[32];
-    int len = is_signed ? snprintf(text, sizeof text, "%" PRId64, value)
-                        : snprintf(text, sizeof text, "%" PRIu64, (uint64_t)value);
-    string_of(text, len, out, local);
+    char text[24];
+    char *start = int_text(value, is_signed, text);
+    string_of(start, (int)(text + 24 - start), out, local);
 }
 
 /* The shortest decimal text that reads back as the same float (an `f32` when
@@ -339,10 +360,9 @@ void cooper_format_text(const char *data, uint64_t len) {
 
 /* Append an integer's decimal text (see cooper_format_int). */
 void cooper_format_append_int(int64_t value, int32_t is_signed) {
-    char text[32];
-    int len = is_signed ? snprintf(text, sizeof text, "%" PRId64, value)
-                        : snprintf(text, sizeof text, "%" PRIu64, (uint64_t)value);
-    cooper_format_text(text, (uint64_t)len);
+    char text[24];
+    char *start = int_text(value, is_signed, text);
+    cooper_format_text(start, (uint64_t)(text + 24 - start));
 }
 
 /* Append a float's text (see cooper_format_float). */

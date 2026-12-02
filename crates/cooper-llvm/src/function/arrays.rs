@@ -212,7 +212,7 @@ impl Emitter<'_, '_> {
             | Intrinsic::SourceLocation
             | Intrinsic::Spawn
             | Intrinsic::StringSlice { .. } => unreachable!("handled above"),
-            Intrinsic::Format(_) => unreachable!("expanded before code generation"),
+            Intrinsic::Format(_) | Intrinsic::Interpolate => unreachable!("expanded before code generation"),
             Intrinsic::ArrayLength => {
                 let operand = self.assign(&format!("extractvalue {ARRAY} {}, 1", array.operand));
                 Ok(Some(Value {

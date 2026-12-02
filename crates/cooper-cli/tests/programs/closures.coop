@@ -2,7 +2,9 @@
 # Function literals and nested functions: capture by reference shared with the
 # enclosing body, closures outliving their frame, recursion, a fresh loop variable per
 # pass, captures inside generic functions, transitive capture, inferred literal
-# parameter and return types, and inference across a literal's boundary. Each check
+# parameter and return types, and inference across a literal's boundary. A variable
+# nothing writes is captured as a copy, which writes through a pointer, a pointer-receiver
+# method, or a write after a nested closure is made must not tell apart. Each check
 # returns its own status on failure.
 func makeCounter(): (func(): i32, func(): i32) {
     count := 0
@@ -19,6 +21,10 @@ func counterFrom(start: i32): func(): i32 {
         return start
     }
 }
+
+struct Tally { n: i32 }
+
+(t: Tally^) func bump() { t.n += 1 }
 
 func map T U (xs: T[], f: func(T): U): U[] {
     let out: U[] = []
@@ -78,5 +84,17 @@ func main(): i32 {
     size := func(): i64 { return xs.length() }
     xs.push(u8(1))
     if size() != 1 then return 10
+
+    q := 3
+    p := &q
+    readQ := func(): i32 { return q }
+    p^ = 9
+    tally := Tally{n: 1}
+    readTally := func(): i32 { return tally.n }
+    tally.bump()
+    z := 1
+    later := func(): func(): i32 { return func(): i32 { return z } }
+    z = 5
+    if readQ() != 9 or readTally() != 2 or later()() != 5 then return 11
     return 0
 }

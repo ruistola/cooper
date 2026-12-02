@@ -9,6 +9,9 @@
 //! functions do with their pointer parameters is summarized so that a call need not make
 //! its arguments escape.
 //!
+//! A closure's environment points to the variables it captures, except those that nothing
+//! writes, of which it holds copies (see `captures`).
+//!
 //! Symbols: `Local(name)` is the storage of a variable, `Env(site)` a closure's environment,
 //! `Backing(site)` an array literal's elements, `Built(site)` what an operation builds (an
 //! array's grown storage or copy, a string's text), `Result(site)` the storage a call's callee
@@ -57,6 +60,7 @@ use cooper_frontend::types::{Type, TypeDefs};
 
 use cooper_frontend::ast::{AssignOp, BinaryOp};
 
+use crate::captures::{self, root};
 use crate::{is_string, rename, Access, Decision, Function, Intrinsic, IrExpr, IrExprKind, IrStmt, IrStmtKind};
 
 /// What the backend does with a function's allocations: the names of the variables that
@@ -78,6 +82,9 @@ pub struct Escapes {
     /// Whether the function frees what it put on the local stack when it returns, unless its
     /// caller passed `%local`.
     pub region: bool,
+    /// The captured variables, its own or its environment's, that closures hold copies of
+    /// (see `captures`).
+    pub by_value: HashSet<String>,
     /// Whether the function takes `%local`: whether its caller lets the storage it returns
     /// live in the caller's region of the local stack.
     pub local_results: bool,
@@ -208,6 +215,7 @@ pub(crate) fn key(item: &Callable, type_args: &[Type]) -> String {
 /// Run the analysis over a whole monomorphized program, recording the result on each function.
 pub(crate) fn analyze(functions: &mut [Function], defs: &TypeDefs) {
     functions.iter_mut().for_each(rename::distinguish);
+    let mut by_value = captures::by_value(functions);
     let by_key: HashMap<String, usize> = functions
         .iter()
         .enumerate()
@@ -220,7 +228,8 @@ pub(crate) fn analyze(functions: &mut [Function], defs: &TypeDefs) {
         let previous = std::mem::take(&mut results);
         let mut changed = false;
         for (index, function) in functions.iter().enumerate() {
-            let mut pass = Pass::new(function, &summaries, &by_key, functions, defs);
+            let copied = &by_value[&key(&function.item, &function.type_args)];
+            let mut pass = Pass::new(function, &summaries, &by_key, functions, defs, copied);
             // What escaped before escapes again, as summaries only grow. Keeping its reason
             // makes every reason refer to one found earlier, so no chain of them is a cycle.
             if let Some(before) = previous.get(index) {
@@ -250,6 +259,7 @@ pub(crate) fn analyze(functions: &mut [Function], defs: &TypeDefs) {
         }
         result.escapes.destination = destination;
         result.escapes.local_results = local.contains(&key);
+        result.escapes.by_value = by_value.remove(&key).expect("every function is listed");
         place(function, &mut result, &local);
         function.escapes = result.escapes;
     }
@@ -448,6 +458,8 @@ struct Pass<'a> {
     addressed: HashSet<String>,
     changed: bool,
     pointer_receivers: HashSet<String>,
+    /// The captured variables closures hold copies of.
+    by_value: &'a HashSet<String>,
 }
 
 impl<'a> Pass<'a> {
@@ -457,6 +469,7 @@ impl<'a> Pass<'a> {
         by_key: &'a HashMap<String, usize>,
         all: &'a [Function],
         defs: &'a TypeDefs,
+        by_value: &'a HashSet<String>,
     ) -> Self {
         let pointer_receivers = all
             .iter()
@@ -487,6 +500,7 @@ impl<'a> Pass<'a> {
             addressed: HashSet::new(),
             changed: false,
             pointer_receivers,
+            by_value,
         }
     }
 
@@ -632,7 +646,7 @@ impl<'a> Pass<'a> {
     fn note_assigned(&mut self, target: &IrExpr) {
         if let IrExprKind::Tuple(targets) = &target.kind {
             targets.iter().for_each(|t| self.note_assigned(t));
-        } else if let Some(root) = self.root(target) {
+        } else if let Some(root) = root(target) {
             self.assigned.entry(root).or_default().insert(self.path.clone());
         }
     }
@@ -715,24 +729,9 @@ impl<'a> Pass<'a> {
 
     // --- expressions ---
 
-    /// The variable whose own storage a place expression is, if it is one: a variable, a
-    /// field of one, or an element of a static array in one.
-    fn root(&self, expr: &IrExpr) -> Option<String> {
-        match &expr.kind {
-            IrExprKind::Var(name) => Some(name.clone()),
-            IrExprKind::Field { target, .. } if !matches!(target.ty, Type::Pointer(_)) => self.root(target),
-            IrExprKind::Intrinsic { op: Intrinsic::ArrayGet, args }
-                if matches!(args[0].ty, Type::StaticArray(..)) =>
-            {
-                self.root(&args[0])
-            }
-            _ => None,
-        }
-    }
-
     /// The set an address-of `place` yields.
     fn address_of(&mut self, place: &IrExpr) -> Set {
-        if let Some(root) = self.root(place) {
+        if let Some(root) = root(place) {
             // Evaluate subexpressions (an index) for their effects.
             self.eval_children_of_place(place);
             self.addressed.insert(root.clone());
@@ -767,7 +766,7 @@ impl<'a> Pass<'a> {
     /// Store `value` into the place `target`: into a variable's own storage it is held there,
     /// anywhere else it escapes.
     fn store(&mut self, target: &IrExpr, value: &Set) {
-        match self.root(target) {
+        match root(target) {
             Some(root) if !self.captured.contains(&root) => {
                 self.eval_children_of_place(target);
                 self.add(&root, value.clone());
@@ -846,8 +845,18 @@ impl<'a> Pass<'a> {
             IrExprKind::Closure { captures, .. } | IrExprKind::GenericClosure { captures, .. } => {
                 let env = Sym::Env(expr.span);
                 self.made.entry(env.clone()).or_default().insert(self.path.clone());
-                self.addressed.extend(captures.iter().cloned());
-                self.hold(env.clone(), captures.iter().map(|c| Sym::Local(c.clone())).collect());
+                // The environment points to a variable captured by reference, and holds a copy of one
+                // captured by value.
+                let mut held = Set::new();
+                for name in captures {
+                    if self.by_value.contains(name) {
+                        held.extend(self.holding(&Sym::Local(name.clone())));
+                    } else {
+                        self.addressed.insert(name.clone());
+                        held.insert(Sym::Local(name.clone()));
+                    }
+                }
+                self.hold(env.clone(), held);
                 let closures: Vec<String> = match &expr.kind {
                     IrExprKind::Closure { item, type_args, .. } => vec![key(item, type_args)],
                     // Every instance of a generic nested function shares the environment.
@@ -1057,7 +1066,7 @@ impl<'a> Pass<'a> {
                 self.eval(&args[0]);
                 self.eval(&args[1]);
                 let value = self.eval(&args[2]);
-                match (is_static(&args[0]), self.root(&args[0])) {
+                match (is_static(&args[0]), root(&args[0])) {
                     (true, Some(root)) if !self.captured.contains(&root) => {
                         self.assigned.entry(root.clone()).or_default().insert(self.path.clone());
                         self.add(&root, value)
@@ -1074,7 +1083,7 @@ impl<'a> Pass<'a> {
                     self.sink(&value, Why::Stored(Store::Appended), expr.span);
                 }
                 let grown = self.build(expr.span);
-                let root = self.root(&args[0]);
+                let root = root(&args[0]);
                 self.growth.insert(expr.span, root);
                 self.may_grow(&self.union(&array, &Set::from([grown.clone()])), expr.span);
                 // Through a parameter, what its array's storage holds is not told apart from that storage.
@@ -1087,7 +1096,7 @@ impl<'a> Pass<'a> {
             }
             ArrayElementPtr => {
                 if is_static(&args[0]) {
-                    if let Some(root) = self.root(&args[0]) {
+                    if let Some(root) = root(&args[0]) {
                         self.eval_children_of_place(&args[0]);
                         self.eval(&args[1]);
                         return Set::from([Sym::Local(root)]);
@@ -1099,7 +1108,7 @@ impl<'a> Pass<'a> {
             }
             ArraySlice { .. } => {
                 if is_static(&args[0]) {
-                    if let Some(root) = self.root(&args[0]) {
+                    if let Some(root) = root(&args[0]) {
                         self.eval_children_of_place(&args[0]);
                         args[1..].iter().for_each(|a| {
                             self.eval(a);

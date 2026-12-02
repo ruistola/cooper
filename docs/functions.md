@@ -51,7 +51,9 @@ func fib(n: i32): i32 {                       # nested: may call itself
 ### Captures
 
 Captures are by reference: the variable is shared and lives as long as any closure that captures it. Each
-execution of a binding is a fresh variable, so closures made in a loop each keep their own pass's variable.
+execution of a binding is a fresh variable, so closures made in a loop each keep their own pass's variable. A
+closure holds a copy of a variable that nothing writes after its declaration (assignment, growth, or taking its
+address), so the variable need not outlive its frame.
 
 ```
 count := 0

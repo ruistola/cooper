@@ -75,6 +75,7 @@ pub(crate) fn emit(module: &mut Module, function: &Function) -> Result<String, C
         stack_envs: HashSet::new(),
         stack_arrays: HashSet::new(),
         stack_results: function.escapes.stack_results.clone(),
+        by_value: function.escapes.by_value.clone(),
         destination: function.escapes.destination.as_ref().map(|d| d.site.clone()),
         placements: function.escapes.placements.clone(),
         resets: function.escapes.resets.clone(),
@@ -99,15 +100,18 @@ pub(crate) fn emit(module: &mut Module, function: &Function) -> Result<String, C
         emitter.region = Some("%local.mark".to_string());
     }
     if let Some(env) = &function.env {
-        // A lifted literal takes the function-value environment: a pointer to each
-        // captured variable's storage, which the body uses as that variable's place.
+        // A lifted literal takes the function-value environment: the body uses a copy it
+        // holds, or the storage a pointer it holds points to, as a captured variable's place.
         params.push("ptr %env".to_string());
+        let by_value: Vec<bool> = env.iter().map(|captured| emitter.by_value.contains(&captured.name)).collect();
+        let layout = calls::environment(env.iter().zip(&by_value).map(|(captured, by_value)| (&captured.ty, *by_value)));
+        let shape = emitter.value_type(&layout, function.span)?.expect("an environment has fields");
         for (index, captured) in env.iter().enumerate() {
             let llvm = emitter.value_type(&captured.ty, captured.span)?;
             let ptr = match llvm {
                 Some(_) => {
-                    let slot = emitter.assign(&format!("getelementptr ptr, ptr %env, i64 {index}"));
-                    emitter.assign(&format!("load ptr, ptr {slot}"))
+                    let slot = emitter.assign(&format!("getelementptr {shape}, ptr %env, i32 0, i32 {index}"));
+                    if by_value[index] { slot } else { emitter.assign(&format!("load ptr, ptr {slot}")) }
                 }
                 None => String::new(),
             };
@@ -209,6 +213,8 @@ struct Emitter<'m, 'p> {
     stack_arrays: HashSet<Span>,
     /// The calls (by span) whose callee's destination is a slot in this frame.
     stack_results: HashSet<Span>,
+    /// The captured variables, its own or its environment's, that closures hold copies of.
+    by_value: HashSet<String>,
     /// What this function builds in the destination its caller passes as `%dest`, if it takes one.
     destination: Option<Site>,
     /// The storage on the local stack, or on it when the caller passes `%local`.

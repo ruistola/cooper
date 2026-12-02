@@ -64,6 +64,7 @@ The standard library's source is `cooper-frontend/std/<module>/`.
 | `mono.rs` | monomorphization, from `main` and the initializers |
 | `specialize.rs` | direct calls and function copies for known function values |
 | `rename.rs` | unique local names, for escape analysis |
+| `captures.rs` | captured variables nothing writes, which closures hold copies of |
 | `escape.rs` | escape analysis: frame, local stack, caller's storage, or heap |
 | `allocations.rs` | the allocation report and the `#local`/`#noalloc` checks |
 | `format.rs` | `string(x)` for every type, as generated formatter functions; interpolated strings |

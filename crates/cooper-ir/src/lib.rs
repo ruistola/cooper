@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 mod allocations;
+mod captures;
 mod decision;
 mod escape;
 mod format;

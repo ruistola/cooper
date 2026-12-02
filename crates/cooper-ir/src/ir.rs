@@ -14,7 +14,7 @@ use cooper_frontend::ast::{Align, FormatSpec, Radix};
 /// non-generic function, and for a template).
 ///
 /// A lifted function literal or nested function has an `env`: the captured variables
-/// its environment points to, in order. It inherits every binder of the declaration
+/// its environment points to or holds copies of, in order. It inherits every binder of the declaration
 /// it is lifted from.
 #[derive(Debug, Clone)]
 pub struct Function {
@@ -275,7 +275,8 @@ pub enum IrExprKind {
     Global { module: String, name: String },
     /// A function value for the lifted function literal `item`, instantiated at
     /// `type_args` (the enclosing declaration's binders), whose environment refers to
-    /// the variables named by `captures` — the same variables, not copies.
+    /// the variables named by `captures` — the same variables, not copies, except for those
+    /// escape analysis finds nothing writes (`Escapes::by_value`).
     Closure {
         item: Callable,
         type_args: Vec<Type>,

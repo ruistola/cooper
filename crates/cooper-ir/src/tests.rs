@@ -819,10 +819,21 @@ fn a_closure_that_is_only_called_keeps_its_environment_and_variables_in_the_fram
 
 #[test]
 fn a_closure_made_in_a_loop_and_kept_outside_it_escapes() {
-    let source = "func main() { let last: func(): i32\n for i in 0..3 do { last = func(): i32 { return i } }\n last() }";
-    assert_eq!(heap(source, "main"), ["i"]);
-    let inside = "func main() { for i in 0..3 do { f := func(): i32 { return i }\n f() } }";
+    let source = "func main() { let last: func(): i32\n for i in 0..3 do { n := i\n last = func(): i32 { n += 1\n return n } }\n last() }";
+    assert_eq!(heap(source, "main"), ["n"]);
+    let inside = "func main() { for i in 0..3 do { n := i\n f := func(): i32 { n += 1\n return n }\n f() } }";
     assert!(heap(inside, "main").is_empty());
+}
+
+#[test]
+fn a_closure_holds_a_copy_of_a_variable_nothing_writes() {
+    let kept = "let fs: (func(): i32)[]\nfunc main() { for i in 0..3 do fs.push(func(): i32 { return i }) }";
+    assert!(heap(kept, "main").is_empty());
+    // A write anywhere, in a closure that captures the variable or through a pointer, shares it.
+    let written = "let fs: (func(): i32)[]\nfunc main() { for i in 0..3 do { n := i\n fs.push(func(): i32 { return n })\n fs.push(func(): i32 { n += 1\n return n }) } }";
+    assert_eq!(heap(written, "main"), ["n"]);
+    let pointed = "let fs: (func(): i32)[]\nfunc main() { n := 1\n p := &n\n fs.push(func(): i32 { return n })\n p^ = 2 }";
+    assert_eq!(heap(pointed, "main"), ["n"]);
 }
 
 #[test]

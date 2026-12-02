@@ -174,16 +174,6 @@ impl Module<'_> {
         Some(name)
     }
 
-    /// The descriptor of `count` pointers in a row (a closure's environment).
-    pub(crate) fn pointers_descriptor(&mut self, count: usize) -> Option<String> {
-        if count == 0 {
-            return None;
-        }
-        let name = format!("@cooper.type.pointers{count}");
-        self.define_descriptor(&name, &format!("[{count} x ptr]"), &Layout::pointers(count));
-        Some(name)
-    }
-
     fn define_descriptor(&mut self, name: &str, llvm: &str, layout: &Layout) {
         if self.descriptors.contains_key(name) {
             return;

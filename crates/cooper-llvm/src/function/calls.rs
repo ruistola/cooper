@@ -320,27 +320,34 @@ impl Emitter<'_, '_> {
         })
     }
 
-    /// A closure of the lifted literal `symbol`: its code, with an environment of
-    /// pointers to the storage of each captured variable (in the frame when analysis shows the
-    /// closure does not outlive it, otherwise on the heap). A literal capturing nothing has no environment.
+    /// A closure of the lifted literal `symbol`: its code, with an environment (see
+    /// [`environment`]) in the frame when analysis shows the closure does not outlive it,
+    /// otherwise on the heap. A literal capturing nothing has no environment.
     /// Without a `symbol`, the closure has no code: it holds only the environment of a
     /// generic function, whose uses supply the code.
     pub(super) fn closure(&mut self, symbol: Option<&str>, captures: &[String], span: Span) -> Result<Value, CodegenError> {
         let env = if captures.is_empty() {
             "null".to_string()
         } else {
-            let shape = format!("[{} x ptr]", captures.len());
-            let desc = self.module.pointers_descriptor(captures.len());
+            let slots: Vec<(Place, bool)> = captures.iter().map(|name| (self.lookup(name), self.by_value.contains(name))).collect();
+            let layout = environment(slots.iter().map(|(place, by_value)| (&place.ty, *by_value)));
+            let shape = self.value_type(&layout, span)?.expect("an environment has fields");
+            let desc = self.module.type_descriptor(&layout);
             let env = if self.stack_envs.contains(&span) {
                 self.stack_alloc(&shape)
             } else {
                 self.allocate(Some(Storage::Env(span)), &shape, desc.as_deref())
             };
-            for (index, name) in captures.iter().enumerate() {
-                let place = self.lookup(name);
-                let ptr = if place.llvm.is_some() { place.ptr } else { "null".to_string() };
-                let slot = self.assign(&format!("getelementptr ptr, ptr {env}, i64 {index}"));
-                self.inst(&format!("store ptr {ptr}, ptr {slot}"));
+            for (index, (place, by_value)) in slots.iter().enumerate() {
+                let slot = self.assign(&format!("getelementptr {shape}, ptr {env}, i32 0, i32 {index}"));
+                if *by_value {
+                    if let Some(value) = self.load(place) {
+                        self.inst(&format!("store {} {}, ptr {slot}", value.ty, value.operand));
+                    }
+                } else {
+                    let ptr = if place.llvm.is_some() { place.ptr.as_str() } else { "null" };
+                    self.inst(&format!("store ptr {ptr}, ptr {slot}"));
+                }
             }
             env
         };
@@ -447,4 +454,11 @@ impl Emitter<'_, '_> {
             _ => Ok(self.expr(receiver)?.expect("a receiver has a value")),
         }
     }
+}
+
+/// The type of a closure's environment, given the type of each captured variable and whether
+/// it is captured by value: a copy of each variable captured by value, and a pointer to each
+/// one captured by reference.
+pub(super) fn environment<'t>(captured: impl Iterator<Item = (&'t Type, bool)>) -> Type {
+    Type::Tuple(captured.map(|(ty, by_value)| if by_value { ty.clone() } else { Type::Pointer(Box::new(ty.clone())) }).collect())
 }

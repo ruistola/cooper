@@ -30,6 +30,9 @@ pub struct EnumDef {
     pub type_params: Vec<String>,
     pub variants: HashMap<String, Vec<Type>>,
     pub variant_order: Vec<String>,
+    /// The integer of each variant, in `variant_order`, for an enumeration: an enum without
+    /// payloads or type parameters.
+    pub values: Option<Vec<i128>>,
     /// Declared in a `#private` file: abstract outside its module.
     pub private: bool,
 }
@@ -276,6 +279,16 @@ pub fn is_integer_name(name: &str) -> bool {
 
 pub fn is_float_name(name: &str) -> bool {
     FLOATS.contains(&name)
+}
+
+/// The least and greatest values of the integer type `name`.
+pub fn integer_range(name: &str) -> (i128, i128) {
+    let bits = integer_bits(name);
+    if SIGNED_INTS.contains(&name) {
+        (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
+    } else {
+        (0, (1 << bits) - 1)
+    }
 }
 
 /// The bit width of the integer type `name`.

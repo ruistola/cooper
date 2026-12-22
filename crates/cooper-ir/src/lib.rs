@@ -47,7 +47,7 @@ use cooper_frontend::typecheck::{
     decode_escapes, decode_number_literal, decode_string_literal, is_binder, ItemRef, LiteralValue, LocalRef, Typed, VarRef,
 };
 use cooper_frontend::{stdlib, CheckedProject};
-use cooper_frontend::types::{is_numeric_name, Type, TypeDefs, INDEX_INT};
+use cooper_frontend::types::{integer_range, is_integer_name, is_numeric_name, Type, TypeDefs, INDEX_INT};
 
 /// Why lowering could not proceed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +212,8 @@ pub fn lower_program_for(project: &CheckedProject, entry: &Entry) -> Result<Prog
         })
         .cloned()
         .collect();
-    let functions = monomorphize_from(&functions, &roots).map_err(ProgramError::Mono)?;
+    let mut functions = monomorphize_from(&functions, &roots).map_err(ProgramError::Mono)?;
+    expand_enum_conversions(&mut functions, &project.defs);
     let functions = format::expand_formatting(functions, &project.defs);
     let mut functions = specialize::specialize(functions, &roots);
     escape::analyze(&mut functions, &project.defs);
@@ -234,6 +235,52 @@ struct Variable {
     /// Whether the declaration has an initializer; without one the variable keeps its
     /// zero value.
     initialized: bool,
+}
+
+/// Expand each conversion between an enumeration and an integer into a `match`: from a
+/// variant to its value, or from an integer to `Some` of the variant with that value or
+/// `None`. Variants are numbered by position, not by value, so a conversion is a lookup;
+/// it is expanded after monomorphization, when the enumeration is known.
+fn expand_enum_conversions(functions: &mut [Function], defs: &TypeDefs) {
+    for function in functions {
+        visit_exprs_mut(&mut function.body, &mut |expr| {
+            let (span, ty) = (expr.span, expr.ty.clone());
+            let IrExprKind::Convert(operand) = &mut expr.kind else { return };
+            let (sum, from_enum) = match (&operand.ty, &ty) {
+                (Type::Enum { .. }, Type::Primitive(name)) if is_integer_name(name) => (operand.ty.clone(), true),
+                (Type::Primitive(_), Type::Enum { type_args, .. }) => (type_args[0].clone(), false),
+                _ => return,
+            };
+            let Type::Enum { id, .. } = &sum else { unreachable!("a conversion's enumeration") };
+            let def = &defs.enums[id];
+            let values = def.values.as_ref().expect("only an enumeration converts to and from an integer");
+            let scrutinee = std::mem::replace(operand.as_mut(), IrExpr { kind: IrExprKind::Unit, ty: Type::Unit, span });
+            let node = |kind, ty: &Type| IrExpr { kind, ty: ty.clone(), span };
+            let pattern = |kind, ty: &Type| IrPattern { kind, ty: ty.clone(), span };
+            let (mut patterns, mut actions) = (Vec::new(), Vec::new());
+            for (variant, value) in def.variant_order.iter().zip(values) {
+                if from_enum {
+                    patterns.push(pattern(IrPatternKind::Variant { variant: variant.clone(), binders: Vec::new() }, &sum));
+                    actions.push(constant(&ConstValue::Int(*value), ty.clone(), span));
+                    continue;
+                }
+                let Type::Primitive(int) = &scrutinee.ty else { unreachable!("an integer") };
+                let (min, max) = integer_range(int);
+                if (min..=max).contains(value) {
+                    let int = IrPatternKind::Int { value: value.unsigned_abs(), negative: *value < 0 };
+                    patterns.push(pattern(int, &scrutinee.ty));
+                    let found = node(IrExprKind::Variant { variant: variant.clone(), args: Vec::new() }, &sum);
+                    actions.push(node(IrExprKind::Variant { variant: "Some".to_string(), args: vec![found] }, &ty));
+                }
+            }
+            if !from_enum {
+                patterns.push(pattern(IrPatternKind::Wildcard, &scrutinee.ty));
+                actions.push(node(IrExprKind::Variant { variant: "None".to_string(), args: Vec::new() }, &ty));
+            }
+            let tree = compile_match(defs, &scrutinee.ty, &patterns);
+            *expr = node(IrExprKind::Match { scrutinee: Box::new(scrutinee), actions, tree: Box::new(tree) }, &ty);
+        });
+    }
 }
 
 /// The use of a constant: its value as a literal of the constant's type.
@@ -1744,6 +1791,10 @@ impl Lower<'_> {
             if is_numeric_name(name) || name == "string" || name == "char" {
                 return Ok(IrExprKind::Convert(Box::new(self.expr(&args[0])?)));
             }
+        }
+        // A callee of enum type is an enumeration's name: `Color(n)`.
+        if matches!(self.types.get(&strip_group(callee).span), Some(Type::Enum { .. })) {
+            return Ok(IrExprKind::Convert(Box::new(self.expr(&args[0])?)));
         }
         // A callee of struct type is a type name: `CString(s)`.
         if self.types.get(&strip_group(callee).span).is_some_and(stdlib::is_c_string) {

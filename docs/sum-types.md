@@ -32,6 +32,23 @@ m = Some(3)                 # fixes m as Maybe i32
 The qualifier may be dropped wherever some use, before or after, fixes the sum type. A bare variant that nothing
 fixes is an error, even if its name is unique.
 
+## Enumerations
+
+An enum without payloads or type parameters is an enumeration: each variant has an integer value, by default its
+position. A written value (a [constant expression](./syntax.md#constants)) sets it, and the variants after it count
+on from there. Values are distinct and may be negative.
+
+```
+enum Signal { Hup = 1, Int, Kill = 9 }      # Int is 2
+
+n := i32(Signal.Kill)                       # 9
+s := Signal(n)                              # Maybe Signal: Some(Kill), or None for a value no variant has
+```
+
+* `i32(e)`, `u8(e)`, …: the variant's value. An integer type that cannot hold every value of the enum is an error.
+* `E(n)`, from any integer type: `Some` of the variant with value `n`, or `None`.
+* The zero value is still the first variant, whatever its value.
+
 ## `match`
 
 ```

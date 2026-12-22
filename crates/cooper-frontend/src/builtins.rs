@@ -70,7 +70,7 @@ fn is_u8(ty: &Type) -> bool {
     matches!(ty, Type::Primitive(name) if name == "u8")
 }
 
-fn maybe(ty: Type) -> Type {
+pub(crate) fn maybe(ty: Type) -> Type {
     let id = crate::types::TypeId { module: crate::stdlib::PRELUDE_MODULE.to_string(), name: "Maybe".to_string() };
     Type::Enum { id, type_args: vec![ty] }
 }

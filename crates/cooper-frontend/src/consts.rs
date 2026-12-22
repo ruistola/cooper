@@ -10,11 +10,11 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{BinaryOp, Expr, ExprKind, Stmt, StmtKind, TypeExpr, TypeExprKind, UnaryOp};
+use crate::ast::{BinaryOp, Expr, ExprKind, Stmt, StmtKind, TypeExpr, TypeExprKind, UnaryOp, VariantDef};
 use crate::diag::Diagnostic;
 use crate::resolve::{self, Globals};
 use crate::typecheck::{decode_number_literal, decode_string_literal, LiteralValue};
-use crate::types::{integer_bits, is_float_name, is_integer_name, Type, DEFAULT_FLOAT, DEFAULT_INT, INDEX_INT, SIGNED_INTS};
+use crate::types::{integer_bits, integer_range, is_float_name, is_integer_name, Type, DEFAULT_FLOAT, DEFAULT_INT, INDEX_INT, SIGNED_INTS};
 
 /// A constant's value. A char is an `Int` of its code point.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,14 +60,15 @@ pub(crate) fn array_length(length: &Expr, globals: &Globals, diags: &mut Vec<Dia
     }
 }
 
-/// Evaluate a module's constant declarations. `decls` pairs each with the index of its
-/// file, whose symbol table (the module's declarations and the file's imports) and module
-/// bindings `files` holds. Returns the constants that evaluated, by name, and each error
-/// with the index of its file.
+/// Evaluate a module's constant declarations, and the values of its enumerations' variants.
+/// `decls` pairs each declaration with the index of its file, whose symbol table (the
+/// module's declarations and the file's imports) and module bindings `files` holds. Returns
+/// the constants that evaluated, by name, the variant values of each enumeration, by name,
+/// and each error with the index of its file.
 pub(crate) fn evaluate(
     decls: &[(usize, &Stmt)],
     files: &[(&Globals, &HashMap<String, Globals>)],
-) -> (HashMap<String, Constant>, Vec<(usize, Diagnostic)>) {
+) -> (HashMap<String, Constant>, HashMap<String, Vec<i128>>, Vec<(usize, Diagnostic)>) {
     let locals = HashMap::new();
     let mut evaluator = Evaluator::new(files, &locals);
     let mut errors = Vec::new();
@@ -95,8 +96,19 @@ pub(crate) fn evaluate(
             errors.push((file, diag));
         }
     }
+    let mut values = HashMap::new();
+    for &(file, stmt) in decls {
+        let StmtKind::EnumDecl { name, type_params, variants, .. } = &stmt.kind else { continue };
+        match evaluator.variant_values(file, type_params, variants) {
+            Ok(Some(v)) => {
+                values.insert(name.clone(), v);
+            }
+            Ok(None) => {}
+            Err(error) => errors.push(error),
+        }
+    }
     let constants = evaluator.done.into_iter().filter_map(|(name, c)| Some((name, c?))).collect();
-    (constants, errors)
+    (constants, values, errors)
 }
 
 /// Evaluate the constant declaration `stmt` in a function body, where `locals` are the
@@ -202,6 +214,41 @@ impl<'a> Evaluator<'a> {
                 Err((file, Diagnostic::error(length.span, message)))
             }
         }
+    }
+
+    /// The integer of each variant of an enumeration: the value written for it, or else the
+    /// previous variant's plus one, starting at 0. `None` for an enum with payloads or type
+    /// parameters, which can have no values.
+    fn variant_values(&mut self, file: usize, type_params: &[String], variants: &[VariantDef]) -> Eval<Option<Vec<i128>>> {
+        if !type_params.is_empty() || variants.iter().any(|v| !v.payload.is_empty()) {
+            return match variants.iter().find_map(|v| v.value.as_ref()) {
+                Some(value) => {
+                    let message = "only an enum without payloads or type parameters gives its variants values";
+                    Err((file, Diagnostic::error(value.span, message)))
+                }
+                None => Ok(None),
+            };
+        }
+        let mut values: Vec<i128> = Vec::new();
+        for variant in variants {
+            let value = match &variant.value {
+                Some(expr) => match self.eval(file, expr, Some(&primitive("i64")))? {
+                    (ty, ConstValue::Int(v)) if is_integer(&ty) => v,
+                    (ty, _) => return Err((file, Diagnostic::error(expr.span, format!("a variant's value is an integer, not {ty}")))),
+                },
+                None => values.last().map_or(0, |v| v + 1),
+            };
+            if !(i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&value) {
+                let message = format!("{}'s value {value} is outside the range of i64 and u64", variant.name);
+                return Err((file, Diagnostic::error(variant.span, message)));
+            }
+            if let Some(other) = values.iter().position(|v| *v == value) {
+                let message = format!("{} has the value {value} of {}", variant.name, variants[other].name);
+                return Err((file, Diagnostic::error(variant.span, message)));
+            }
+            values.push(value);
+        }
+        Ok(Some(values))
     }
 
     fn eval(&mut self, file: usize, expr: &Expr, want: Option<&Type>) -> Eval<(Type, ConstValue)> {
@@ -374,19 +421,9 @@ fn has_float_literal(expr: &Expr) -> bool {
     }
 }
 
-/// The least and greatest values of the integer type `name`.
-fn int_range(name: &str) -> (i128, i128) {
-    let bits = integer_bits(name);
-    if SIGNED_INTS.contains(&name) {
-        (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
-    } else {
-        (0, (1 << bits) - 1)
-    }
-}
-
 /// `value` as an integer of type `name`, or the error of it not fitting.
 fn checked(value: Option<i128>, name: &str) -> Result<ConstValue, String> {
-    let (min, max) = int_range(name);
+    let (min, max) = integer_range(name);
     match value {
         Some(v) if (min..=max).contains(&v) => Ok(ConstValue::Int(v)),
         _ => Err(format!("constant overflows {name}")),
@@ -526,7 +563,7 @@ fn convert(from: &Type, value: ConstValue, to: &str) -> Result<ConstValue, Strin
         // Rust's float-to-integer `as` rounds toward zero and saturates, with NaN as 0, as
         // Cooper's conversion does.
         ConstValue::Float(v) => {
-            let (min, max) = int_range(to);
+            let (min, max) = integer_range(to);
             Ok(ConstValue::Int((v as i128).clamp(min, max)))
         }
         _ => Err(format!("cannot convert {from} to {to}")),

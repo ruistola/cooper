@@ -13,6 +13,7 @@ mod control_flow;
 mod generics;
 mod inference;
 mod constants;
+mod enumerations;
 
 /// Assert `src` produces no diagnostics.
 pub fn ok(src: &str) {

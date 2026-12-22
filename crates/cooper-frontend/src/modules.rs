@@ -526,11 +526,19 @@ fn analyze_module(
     }
     let overlays: Vec<_> = file_imports.iter().map(|imports| (imports.overlay(&interface), &imports.modules)).collect();
     let consts: Vec<_> = (module.files.iter().enumerate())
-        .flat_map(|(i, file)| file.decls.iter().filter(|d| matches!(d.kind, StmtKind::ConstDecl { .. })).map(move |d| (i, d)))
+        .flat_map(|(i, file)| {
+            let constant = |d: &&Stmt| matches!(d.kind, StmtKind::ConstDecl { .. } | StmtKind::EnumDecl { .. });
+            file.decls.iter().filter(constant).map(move |d| (i, d))
+        })
         .collect();
     let overlays: Vec<_> = overlays.iter().map(|(globals, modules)| (globals, *modules)).collect();
-    let (consts, const_diags) = crate::consts::evaluate(&consts, &overlays);
+    let (consts, values, const_diags) = crate::consts::evaluate(&consts, &overlays);
     interface.consts = consts;
+    for (name, values) in values {
+        if let Some(def) = interface.enums.get(&name).and_then(|id| interface.defs.enums.get_mut(id)) {
+            def.values = Some(values);
+        }
+    }
     diags.extend(const_diags.into_iter().map(|(i, d)| d.in_file(&module.files[i].name)));
     type Phase = fn(&mut Globals, &[Stmt], &mut Vec<Diagnostic>);
     let size_check: Phase = |globals, decls, diags| resolve::check_type_sizes(globals, decls, diags);

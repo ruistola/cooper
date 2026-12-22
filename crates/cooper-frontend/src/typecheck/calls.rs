@@ -41,6 +41,9 @@ impl<'g> TypeChecker<'g> {
                 return self.check_conversion(name, args, span);
             }
         }
+        if let Some(target) = self.enum_named(callee) {
+            return self.check_enum_conversion(callee, target, args, span);
+        }
         self.expected = None;
         let callee_type = self.check_expr(callee)?;
         // Only a type name has a struct type as a callee: `CString(s)` converts a string.
@@ -349,6 +352,39 @@ impl<'g> TypeChecker<'g> {
             self.err(arg.span, format!("cannot convert value of type {shown} to CString; source must be string"));
         }
         Some(c_string)
+    }
+
+    /// The enum `callee` names, as `Color` or `geo.Color`, when it names one and not a value.
+    fn enum_named(&self, callee: &Expr) -> Option<Type> {
+        let not_value = |name: &str| self.lookup_var(name).is_none() && !self.globals.vars.contains_key(name);
+        match &callee.kind {
+            ExprKind::Ident(name) if not_value(name) => self.globals.lookup_enum(name),
+            ExprKind::Field { target, name, .. } => match &target.kind {
+                ExprKind::Ident(module) if not_value(module) => self.modules.get(module)?.lookup_enum(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Type check a conversion `E(n)` of an integer to the enumeration `E`: the variant
+    /// whose value is `n`, if there is one, so a `Maybe E`.
+    fn check_enum_conversion(&mut self, callee: &Expr, target: Type, args: &[Expr], span: Span) -> Option<Type> {
+        let [arg] = args else {
+            self.err(span, format!("conversion to {target} takes exactly one argument, found {}", args.len()));
+            return None;
+        };
+        let Type::Enum { id, .. } = &target else { unreachable!("an enum's type") };
+        if self.globals.defs.enums.get(id).is_some_and(|def| def.values.is_none()) {
+            self.err(span, format!("cannot convert to {target}: only an enum without payloads or type parameters converts from an integer"));
+            return None;
+        }
+        // The callee's recorded type marks the call as a conversion for lowering.
+        self.check_expr(callee)?;
+        self.expected = None;
+        let arg_type = self.check_expr(arg)?;
+        self.predicate(PredicateKind::Integer, arg_type, arg.span, PredicateSite::Conversion(target.to_string()));
+        Some(crate::builtins::maybe(target))
     }
 
     /// Type check an explicit conversion `T(value)`: to a numeric type from any numeric

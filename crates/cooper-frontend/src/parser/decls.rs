@@ -376,10 +376,17 @@ impl Parser {
                 }
                 self.expect(CloseParen)?;
             }
+            let value = if self.peek().kind == Equals {
+                self.expect(Equals)?;
+                Some(self.parse_expr(0)?)
+            } else {
+                None
+            };
             variants.push(VariantDef {
                 name: variant_token.text,
                 name_span: variant_token.span,
                 payload,
+                value,
                 span: vstart.to(self.prev_token().span),
             });
             if self.peek().kind == Comma {

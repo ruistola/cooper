@@ -161,7 +161,7 @@ decl       ::= struct | enum | func | extern | "let" ident ":" type ("=" expr)? 
 struct     ::= "struct" ident ident* "{" member* "}"  # ident* are type-parameter binders
 member     ::= ident ":" type
 enum       ::= "enum" ident ident* "{" variant* "}"
-variant    ::= ident ("(" type* ")")?
+variant    ::= ident ("(" type* ")")? ("=" expr)?       # a value only in an enum without payloads
 func       ::= receiver? "func" ident ident* "(" param* ")" (":" type)? block
 extern     ::= "extern" "func" ident "(" param* ")" (":" type)?   # a C function
              | "extern" "union" ident "{" member* "}"            # a C union
@@ -264,6 +264,8 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
   expression, and ending it with `;` makes it unit. `main` is `func main()` or
   `func main(): i32`, whose result is the exit status.
 * `match` must be exhaustive: name every variant, or end with `_` or a binding.
+* An enum without payloads converts to an integer, `i32(Color.Red)`, and back, `Color(n)`, which is a `Maybe Color`
+  ([Enumerations](./sum-types.md#enumerations)).
 * A module-level variable is `let name: Type = value`, with the type required. Initializers run
   before `main`, dependencies first ([Bindings](./syntax.md#bindings)).
 * `const BUF_SIZE: i64 = 4 * 1024` is a typed value computed at compile time, at module level or

@@ -239,6 +239,14 @@ impl<'g> TypeChecker<'g> {
             return;
         }
         let mut nested = false;
+        if let (PredicateSite::Conversion(name), Type::Enum { id, .. }) = (&predicate.site, &ty) {
+            if is_integer_name(name) {
+                if let Some(message) = enum_to_integer_error(&self.globals.defs, id, &ty, name) {
+                    self.err(predicate.span, message);
+                }
+                return;
+            }
+        }
         if let Some(Ok(params)) = params_needing(&predicate.kind, &ty, &self.globals.defs) {
             nested = true;
             if self.require(&params, &predicate.kind, predicate.span, |param| predicate.site.describe(param)) {
@@ -266,7 +274,11 @@ impl<'g> TypeChecker<'g> {
                         if name == "string" {
                             "a module is not a value and cannot be converted to string".to_string()
                         } else {
-                            let sources = if name == "u64" { "numeric or a pointer" } else { "numeric" };
+                            let sources = match name.as_str() {
+                                "u64" => "numeric or a pointer",
+                                _ if crate::types::is_numeric_name(&name) => "numeric",
+                                _ => "an integer",
+                            };
                             format!("cannot convert value of type {ty} to {name}; source must be {sources}")
                         }
                     }
@@ -340,6 +352,18 @@ impl PredicateSite {
             PredicateSite::Spec(what) => format!("formats a {param} with {what}"),
         }
     }
+}
+
+/// Why the enum `ty` cannot convert to the integer type `target`, if it cannot: it is no
+/// enumeration, or `target` cannot hold one of its values.
+fn enum_to_integer_error(defs: &TypeDefs, id: &crate::types::TypeId, ty: &Type, target: &str) -> Option<String> {
+    let def = defs.enums.get(id)?;
+    let Some(values) = &def.values else {
+        return Some(format!("cannot convert {ty} to {target}: only an enum without payloads or type parameters converts to an integer"));
+    };
+    let (min, max) = crate::types::integer_range(target);
+    let (value, variant) = values.iter().zip(&def.variant_order).find(|(v, _)| !(min..=max).contains(*v))?;
+    Some(format!("cannot convert {ty} to {target}: {target} cannot hold the value {value} of {variant}"))
 }
 
 /// Whether `ty`, a type without inference variables, meets `kind` whatever its type parameters are.

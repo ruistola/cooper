@@ -206,6 +206,8 @@ pub struct VariantDef {
     pub name: String,
     pub name_span: Span,
     pub payload: Vec<TypeExpr>,
+    /// The integer written for the variant of an enum without payloads: `Kill = 9`.
+    pub value: Option<Expr>,
     pub span: Span,
 }
 

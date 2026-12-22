@@ -1,0 +1,35 @@
+# exit: 0
+# stdout: 2 1 9 -5 Hup 1
+# stdout: Kill unknown Some(Green) None Some(Low)
+# stdout: blue
+# Enumerations: variant values, written and implicit, and conversions to and from integers.
+
+use {
+    std.io,
+}
+
+const BASE: i64 = 8
+
+enum Color { Red, Green, Blue }
+
+enum Signal {
+    Hup = 1,
+    Int,
+    Kill = BASE + 1,
+    Low = -5,
+}
+
+func name(n: u8): string {
+    return match Signal(n) with {
+        Some(s) => string(s)
+        None => "unknown"
+    }
+}
+
+func main() {
+    c := Color.Blue
+    let s: Signal                    # the first variant, whatever its value
+    io.println("{i32(c)} {u8(Color.Green)} {i64(Signal.Kill)} {i8(Signal.Low)} {s} {i32(s)}")
+    io.println("{name(9)} {name(3)} {Color(1)} {Color(7)} {Signal(-5)}")
+    if Color(2) is Some(b) and b == Color.Blue then io.println("blue")
+}

@@ -1,0 +1,33 @@
+//! Enumerations: enums without payloads, whose variants have integer values.
+
+use crate::{err, ok};
+
+#[test]
+fn variant_values_are_distinct_integers() {
+    ok("const BASE: i64 = 8\nenum Signal { Hup = 1, Int, Kill = BASE + 1, Low = -5 }");
+    err("enum S { A = 1, B = 1 }", "B has the value 1 of A");
+    err("enum S { A = 0, B, C = 1 }", "C has the value 1 of B");
+    err("enum S { A = \"a\" }", "a variant's value is an integer, not string");
+}
+
+#[test]
+fn only_an_enumeration_has_values() {
+    err("enum S { A = 1, B(i32) }", "only an enum without payloads or type parameters gives its variants values");
+    err("enum S T { A = 1, B }", "only an enum without payloads or type parameters gives its variants values");
+    err("enum S { A, B(i32) }\nfunc f(s: S): i32 {\n  return i32(s)\n}", "only an enum without payloads or type parameters converts to an integer");
+    err("enum S { A, B(i32) }\nfunc f(): Maybe S {\n  return S(1)\n}", "only an enum without payloads or type parameters converts from an integer");
+}
+
+#[test]
+fn an_integer_type_must_hold_every_value() {
+    ok("enum S { A, B = 255 }\nfunc f(s: S): u8 {\n  return u8(s)\n}");
+    err("enum S { A, B = 256 }\nfunc f(s: S): u8 {\n  return u8(s)\n}", "u8 cannot hold the value 256 of B");
+    err("enum S { A = -1, B }\nfunc f(s: S): u32 {\n  return u32(s)\n}", "u32 cannot hold the value -1 of A");
+}
+
+#[test]
+fn a_conversion_from_an_integer_may_find_no_variant() {
+    ok("enum S { A, B }\nfunc f(n: u8): Maybe S {\n  return S(n)\n}");
+    err("enum S { A, B }\nfunc f(n: u8): S {\n  return S(n)\n}", "expected S, found Maybe S");
+    err("enum S { A, B }\nfunc f(x: f64): Maybe S {\n  return S(x)\n}", "source must be an integer");
+}

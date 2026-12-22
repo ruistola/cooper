@@ -63,7 +63,8 @@ An unresolved type is an error asking for an annotation, reported where it arose
 
 ### Conversions
 
-A conversion is a call on the target type: `i64(x)`, `u8(n)`, `f64(i)`, `char(n)`. Every conversion is total.
+A conversion is a call on the target type: `i64(x)`, `u8(n)`, `f64(i)`, `char(n)`. Where every input has a defined
+result, the conversion gives the target type; where some inputs have none, it gives a `Maybe` of it.
 
 | Conversion | Result |
 |---|---|
@@ -71,6 +72,7 @@ A conversion is a call on the target type: `i64(x)`, `u8(n)`, `f64(i)`, `char(n)
 | float to integer | rounds toward zero, saturates; NaN is 0: `i32(1e10)` is `2147483647` |
 | integer to `char` | U+FFFD if not a scalar value |
 | `u64(p)` on a pointer | its address; nothing converts back |
+| enumeration to integer; integer to enumeration, `E(n)` | the variant's value; `Some` of the variant with value `n`, or `None` ([Enumerations](./sum-types.md#enumerations)) |
 | `f.bits()`, `b.floatFromBits()` | reinterpret a float as `u32`/`u64` and back |
 | `string(x)` | text ([Formatting](#formatting)); floats as the shortest text that reads back |
 

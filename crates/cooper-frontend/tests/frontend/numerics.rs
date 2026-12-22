@@ -141,3 +141,9 @@ fn compound_assignment_requires_one_numeric_type() {
         "invalid operands for +=: i64 and i32",
     );
 }
+
+#[test]
+fn a_literal_takes_the_one_type_whose_method_fits_its_call() {
+    ok("func f(): u64 {\n  let c: u64 = (2.0).bits()\n  return c\n}");
+    ok("func f(): u64 {\n  return (2).bits()\n}");
+}

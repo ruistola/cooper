@@ -132,6 +132,39 @@ impl<'g> TypeChecker<'g> {
         true
     }
 
+    /// Give a literal whose method is called, as in `let c: u64 = (2.0).bits()`, the one type of
+    /// its class whose method fits the call; with none or several, it keeps its default.
+    fn settle_literal_receivers(&mut self) {
+        let calls: Vec<_> = (self.body.obligations.iter())
+            .filter_map(|obligation| match &obligation.kind {
+                ObligationKind::Field { name, result, .. } => Some((obligation.subject.clone(), name.clone(), result.clone())),
+                _ => None,
+            })
+            .collect();
+        for (subject, name, result) in calls {
+            let Some(candidates) = self.infer.literal_candidates(&subject) else { continue };
+            let fits: Vec<Type> = (candidates.into_iter())
+                .map(|candidate| Type::Primitive(candidate.to_string()))
+                .filter(|candidate| {
+                    let Some(method) = self.primitive_method_type(candidate, &name) else { return false };
+                    let mut trial = self.infer.clone();
+                    trial.unify(&subject, candidate).is_ok() && trial.unify(&result, &method).is_ok()
+                })
+                .collect();
+            if let [only] = fits.as_slice() {
+                let _ = self.infer.unify(&subject, only);
+            }
+        }
+    }
+
+    /// The type of the non-generic method `name` of the primitive type `ty`, without its receiver.
+    fn primitive_method_type(&self, ty: &Type, name: &str) -> Option<Type> {
+        let owner = crate::stdlib::builtin_owner(ty)?;
+        let Type::Primitive(primitive) = ty else { return None };
+        (crate::builtins::primitive_method(primitive, name))
+            .or_else(|| self.globals.lookup_method(&owner, name).filter(|sig| sig.type_params.is_empty()).map(|sig| sig.ty.clone()))
+    }
+
     fn solve_obligations(&mut self) {
         loop {
             let pending = std::mem::take(&mut self.body.obligations);
@@ -164,6 +197,7 @@ impl<'g> TypeChecker<'g> {
                 let _ = self.infer.unify(&ty, &float);
             }
         }
+        self.settle_literal_receivers();
         for literal in &self.body.literals {
             self.infer.default_literal(&literal.ty);
         }

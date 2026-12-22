@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::types::{is_float, is_numeric, InferId, Type, DEFAULT_FLOAT, DEFAULT_INT};
+use crate::types::{is_float, is_numeric, InferId, Type, DEFAULT_FLOAT, DEFAULT_INT, FLOATS, SIGNED_INTS, UNSIGNED_INTS};
 
 /// The types an unbound variable may take. Literal classes intersect when merged:
 /// an integer literal can take a float type, but a float literal cannot take an integer.
@@ -140,7 +140,24 @@ impl InferTable {
 
     /// Whether `ty` is a still-unbound variable of an integer literal.
     pub(crate) fn is_int_literal(&self, ty: &Type) -> bool {
-        matches!(self.resolve(ty), Type::Infer(id) if id.kind() == InferKind::IntLiteral)
+        self.literal_class(ty) == Some(InferKind::IntLiteral)
+    }
+
+    /// The types a still-unbound literal variable `ty` may take, if it is one.
+    pub(crate) fn literal_candidates(&self, ty: &Type) -> Option<Vec<&'static str>> {
+        let ints = SIGNED_INTS.iter().chain(&UNSIGNED_INTS);
+        match self.literal_class(ty)? {
+            InferKind::General => None,
+            InferKind::IntLiteral => Some(ints.chain(&FLOATS).copied().collect()),
+            InferKind::FloatLiteral => Some(FLOATS.to_vec()),
+        }
+    }
+
+    fn literal_class(&self, ty: &Type) -> Option<InferKind> {
+        match self.resolve(ty) {
+            Type::Infer(id) => Some(id.kind()),
+            _ => None,
+        }
     }
 
     pub(crate) fn default_literals(&mut self) {

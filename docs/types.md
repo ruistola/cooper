@@ -50,6 +50,8 @@ An unresolved type is an error asking for an annotation, reported where it arose
 * A literal's form fixes its class, its uses fix its type. `3.14` and `1e9` are float literals; `42`, `0xFF`, and
   `0b1010` are integer literals, which may also become floats.
 * Any use constrains a literal, before or after it: an annotation, return type, argument, operand, assignment.
+  A method call on a literal fixes it when only one of its possible types has a method that fits the call:
+  `let c: u64 = (2.0).bits()` makes `2.0` an `f64`.
 * An unconstrained literal defaults to `i32` or `f32` once the body is solved.
 * A literal out of its type's range is a compile error. A leading `-` is part of the literal.
 

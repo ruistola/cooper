@@ -1,0 +1,6 @@
+#private
+
+# The set's members are the bits of `bits` numbered by their variants' values.
+struct Set E {
+    bits: u64,
+}

@@ -1,0 +1,57 @@
+# The standard `bits` module: `Set E`, a set of the variants of an enumeration `E`, stored in a `u64`. Each
+# variant is the bit its value numbers, so a set of `enum Open { Read = 0, Write = 1, Create = 6 }` has the bits
+# of C's flags. Adding, removing, or testing a variant whose value is outside 0 to 63 stops the program. The
+# zero value is the empty set.
+
+# Adds `e` to the set.
+(s: (Set E)^) func add(e: E) {
+    s.bits = s.bits or bit(e)
+}
+
+# Removes `e` from the set.
+(s: (Set E)^) func remove(e: E) {
+    s.bits = s.bits and !bit(e)
+}
+
+# Adds the members of `other` to the set.
+(s: (Set E)^) func addAll(other: Set E) {
+    s.bits = s.bits or other.bits
+}
+
+# Removes the members of `other` from the set.
+(s: (Set E)^) func removeAll(other: Set E) {
+    s.bits = s.bits and !other.bits
+}
+
+# Removes the members that are not in `other`.
+(s: (Set E)^) func retainAll(other: Set E) {
+    s.bits = s.bits and other.bits
+}
+
+(s: Set E) func has(e: E): bool {
+    return (s.bits and bit(e)) != 0
+}
+
+(s: Set E) func isEmpty(): bool {
+    return s.bits == 0
+}
+
+# The number of members.
+(s: Set E) func count(): i64 {
+    n := 0
+    m := s.bits
+    while m != 0 do {
+        m = m and (m - 1)
+        n += 1
+    }
+    return n
+}
+
+# The bits of the members, as C's flags.
+(s: Set E) func mask(): u64 {
+    return s.bits
+}
+
+func bit E (e: E): u64 {
+    return u64(1) << u64(e)
+}

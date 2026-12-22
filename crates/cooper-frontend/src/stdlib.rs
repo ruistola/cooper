@@ -7,7 +7,7 @@
 //!   whose positional holes `{}` its further arguments fill, and `list`, `quote`, and `fixed`), `std.strings`,
 //!   `std.arrays`, and `std.chars` (the methods of `string`, the arrays, and `char`), `std.math`
 //!   (the checked conversions of the numeric types, functions such as `min` and `sqrt`, and
-//!   constants; the compiler provides its [`FLOAT_FUNCTIONS`]), `std.threads`, `std.sync`, and `std.gc` (control of the garbage collector). A program that reaches one through its `use` declarations,
+//!   constants; the compiler provides its [`FLOAT_FUNCTIONS`]), `std.threads`, `std.sync`, `std.gc` (control of the garbage collector), and `std.bits` (sets of an enumeration's variants). A program that reaches one through its `use` declarations,
 //!   directly or through another std module, has its source compiled with it; the others cost
 //!   nothing. The compiler fills the holes of a template call (`io.println("x is {}", x)`).
 //! * The prelude, in scope in every module without a `use`: the sum types `Maybe T`
@@ -133,7 +133,7 @@ const ARRAY: &str = "array";
 type SourceModule = (&'static str, &'static [(&'static str, &'static str)]);
 
 /// The standard library modules written in Cooper, one directory each under `std/`.
-const SOURCE_MODULES: [SourceModule; 9] = [
+const SOURCE_MODULES: [SourceModule; 10] = [
     ("std.arrays", &[
         ("std/arrays/arrays.coop", include_str!("../std/arrays/arrays.coop")),
         ("std/arrays/internal.coop", include_str!("../std/arrays/internal.coop")),
@@ -155,6 +155,10 @@ const SOURCE_MODULES: [SourceModule; 9] = [
     ]),
     ("std.testing", &[("std/testing/testing.coop", include_str!("../std/testing/testing.coop"))]),
     ("std.gc", &[("std/gc/gc.coop", include_str!("../std/gc/gc.coop"))]),
+    ("std.bits", &[
+        ("std/bits/bits.coop", include_str!("../std/bits/bits.coop")),
+        ("std/bits/internal.coop", include_str!("../std/bits/internal.coop")),
+    ]),
 ];
 
 /// The standard library module `path` as a module of a project, if it is one written in Cooper.

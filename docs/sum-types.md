@@ -50,6 +50,8 @@ s := Signal(n)                              # Maybe Signal: Some(Kill), or None 
 * `E.VARIANTS` is a constant static array of the variants in declaration order (`Color[3]`): `for c in
   Color.VARIANTS`, `Color.VARIANTS.length()`, also as a static array's length (`i32[Color.VARIANTS.length()]`).
 * The zero value is still the first variant, whatever its value.
+* `bits.Set E` (`crates/cooper-frontend/std/bits/bits.coop`) is a set of an enumeration's variants in a `u64`, each
+  variant the bit its value numbers, so its `mask()` matches C's flags. A value outside 0 to 63 stops the program.
 
 ## `match`
 

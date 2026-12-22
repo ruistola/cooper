@@ -1,0 +1,24 @@
+# exit: 0
+# stdout: 65 66 2 true false
+# stdout: Write
+# stdout: Create
+# Sets of an enumeration's variants with `bits.Set`, whose mask has the bits of the variants' values.
+
+use {
+    std.bits,
+    std.io,
+}
+
+enum Open { Read = 0, Write = 1, Create = 6 }
+
+func main() {
+    let flags: bits.Set Open
+    flags.add(Open.Read)
+    flags.add(Open.Create)
+    let other: bits.Set Open
+    other.add(Open.Write)
+    other.addAll(flags)
+    other.remove(Open.Read)
+    io.println("{flags.mask()} {other.mask()} {flags.count()} {flags.has(Open.Create)} {flags == other}")
+    for o in Open.VARIANTS do if other.has(o) then io.println("{o}")
+}

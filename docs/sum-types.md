@@ -47,6 +47,8 @@ s := Signal(n)                              # Maybe Signal: Some(Kill), or None 
 
 * `i32(e)`, `u8(e)`, …: the variant's value. An integer type that cannot hold every value of the enum is an error.
 * `E(n)`, from any integer type: `Some` of the variant with value `n`, or `None`.
+* `E.VARIANTS` is a constant static array of the variants in declaration order (`Color[3]`): `for c in
+  Color.VARIANTS`, `Color.VARIANTS.length()`, also as a static array's length (`i32[Color.VARIANTS.length()]`).
 * The zero value is still the first variant, whatever its value.
 
 ## `match`

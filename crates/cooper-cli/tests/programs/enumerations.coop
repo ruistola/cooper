@@ -2,7 +2,12 @@
 # stdout: 2 1 9 -5 Hup 1
 # stdout: Kill unknown Some(Green) None Some(Low)
 # stdout: blue
-# Enumerations: variant values, written and implicit, and conversions to and from integers.
+# stdout: 0 Hup 1
+# stdout: 1 Int 2
+# stdout: 2 Kill 9
+# stdout: 3 Low -5
+# stdout: [0, 1, 2] [Red, Green, Blue] 4
+# Enumerations: variant values, written and implicit, conversions to and from integers, and VARIANTS.
 
 use {
     std.io,
@@ -32,4 +37,8 @@ func main() {
     io.println("{i32(c)} {u8(Color.Green)} {i64(Signal.Kill)} {i8(Signal.Low)} {s} {i32(s)}")
     io.println("{name(9)} {name(3)} {Color(1)} {Color(7)} {Signal(-5)}")
     if Color(2) is Some(b) and b == Color.Blue then io.println("blue")
+    for (i, s) in Signal.VARIANTS do io.println("{i} {s} {i32(s)}")
+    let counts: i32[Color.VARIANTS.length()]
+    for color in Color.VARIANTS do counts[i32(color)] += i32(color)
+    io.println("{counts} {Color.VARIANTS} {Signal.VARIANTS.length()}")
 }

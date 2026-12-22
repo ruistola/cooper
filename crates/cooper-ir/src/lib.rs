@@ -300,6 +300,7 @@ fn constant(value: &ConstValue, ty: Type, span: Span) -> IrExpr {
             let args = values.iter().map(|v| constant(v, (**elem).clone(), span)).collect();
             node(IrExprKind::Intrinsic { op: Intrinsic::ArrayLiteral, args }, ty)
         }
+        ConstValue::Variant(variant) => node(IrExprKind::Variant { variant: variant.clone(), args: Vec::new() }, ty),
     }
 }
 

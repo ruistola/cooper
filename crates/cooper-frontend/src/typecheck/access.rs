@@ -112,10 +112,17 @@ impl<'g> TypeChecker<'g> {
             });
             return Some(result);
         }
-        // A type name (`Shape.Circle`) names a variant; a value (`shape.area()`) may call a
-        // method across its variants.
-        let type_name = matches!(&target.kind, ExprKind::Ident(name)
-            if self.lookup_var(name).is_none() && self.globals.enum_id(name).is_some());
+        // A type name (`Shape.Circle`, `geo.Shape.Circle`) names a variant or `VARIANTS`; a value
+        // (`shape.area()`) may call a method across its variants.
+        let type_name = match &target.kind {
+            ExprKind::Ident(name) => self.lookup_var(name).is_none() && self.globals.enum_id(name).is_some(),
+            // Imported types are in the symbol table by their qualified name.
+            ExprKind::Field { target, name, .. } => match &target.kind {
+                ExprKind::Ident(module) => self.lookup_var(module).is_none() && self.globals.enum_id(&format!("{module}.{name}")).is_some(),
+                _ => false,
+            },
+            _ => false,
+        };
         self.resolve_field(target_type, field, span, target.span, type_name)
     }
 
@@ -132,6 +139,9 @@ impl<'g> TypeChecker<'g> {
         }
         // A member access whose base is a sum type names a variant constructor.
         if matches!(target_type, Type::Enum { .. }) {
+            if type_name && field == "VARIANTS" {
+                return self.check_variants(&target_type, span);
+            }
             if type_name || self.globals.defs.payload(&target_type, field).is_some() {
                 return self.check_variant_access(&target_type, field, span);
             }
@@ -309,6 +319,19 @@ impl<'g> TypeChecker<'g> {
             return None;
         }
         Some(Type::Array(Box::new(elem)))
+    }
+
+    /// `E.VARIANTS`: a constant static array of the enumeration `E`'s variants.
+    fn check_variants(&mut self, sum: &Type, span: Span) -> Option<Type> {
+        let Type::Enum { id, .. } = sum else { unreachable!("an enum's type") };
+        let def = self.globals.defs.enums.get(id)?;
+        if def.values.is_none() {
+            self.err(span, format!("{sum} has no VARIANTS: {}", crate::consts::NO_VARIANTS));
+            return None;
+        }
+        let constant = crate::consts::variants(sum.clone(), &def.variant_order);
+        self.constants.insert(span, constant.value);
+        Some(constant.ty)
     }
 
     pub(super) fn check_address_of(&mut self, operand: &Expr, span: Span) -> Option<Type> {

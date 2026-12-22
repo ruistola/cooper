@@ -31,3 +31,11 @@ fn a_conversion_from_an_integer_may_find_no_variant() {
     err("enum S { A, B }\nfunc f(n: u8): S {\n  return S(n)\n}", "expected S, found Maybe S");
     err("enum S { A, B }\nfunc f(x: f64): Maybe S {\n  return S(x)\n}", "source must be an integer");
 }
+
+#[test]
+fn variants_lists_an_enumeration() {
+    ok("enum S { A, B }\nstruct Counts {\n  per: i32[S.VARIANTS.length()],\n}\nfunc f(): S {\n  return S.VARIANTS[1]\n}");
+    err("enum S { A, B(i32) }\nfunc f() {\n  x := S.VARIANTS\n}", "S has no VARIANTS");
+    err("enum S { A, VARIANTS }", "VARIANTS names the list of an enum's variants, not a variant");
+    err("enum S { A, B }\nfunc f() {\n  S.VARIANTS[0] = S.B\n}", "cannot assign to constant VARIANTS");
+}

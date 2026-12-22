@@ -211,10 +211,8 @@ pub fn declare_types(globals: &mut Globals, decls: &[Stmt], private: bool, diags
             }
             continue;
         }
-        let (name, type_params, kind) = match &stmt.kind {
-            StmtKind::StructDecl { name, type_params, extern_union, .. } => (name, type_params, Some(*extern_union)),
-            StmtKind::EnumDecl { name, type_params, .. } => (name, type_params, None),
-            _ => continue,
+        let (StmtKind::StructDecl { name, type_params, .. } | StmtKind::EnumDecl { name, type_params, .. }) = &stmt.kind else {
+            continue;
         };
         if globals.type_name_taken(name) {
             diags.push(Diagnostic::error(
@@ -228,12 +226,29 @@ pub fn declare_types(globals: &mut Globals, decls: &[Stmt], private: bool, diags
             name: name.clone(),
         };
         let type_params = type_params.clone();
-        if let Some(extern_union) = kind {
-            globals.structs.insert(name.clone(), id.clone());
-            globals.defs.structs.insert(id.clone(), StructDef { type_params, extern_union, private, ..Default::default() });
-        } else {
-            globals.enums.insert(name.clone(), id.clone());
-            globals.defs.enums.insert(id.clone(), EnumDef { type_params, private, ..Default::default() });
+        match &stmt.kind {
+            StmtKind::StructDecl { extern_union, .. } => {
+                globals.structs.insert(name.clone(), id.clone());
+                let def = StructDef { type_params, extern_union: *extern_union, private, ..Default::default() };
+                globals.defs.structs.insert(id.clone(), def);
+            }
+            StmtKind::EnumDecl { variants, .. } => {
+                // The variants' names are known here, before any type is defined, so that a
+                // constant expression such as an array length can count them.
+                let mut variant_order: Vec<String> = Vec::new();
+                for variant in variants {
+                    if variant_order.contains(&variant.name) {
+                        diags.push(Diagnostic::error(variant.span, format!("duplicate variant {} in sum type {name}", variant.name)));
+                    } else if variant.name == "VARIANTS" {
+                        diags.push(Diagnostic::error(variant.span, "VARIANTS names the list of an enum's variants, not a variant"));
+                    } else {
+                        variant_order.push(variant.name.clone());
+                    }
+                }
+                globals.enums.insert(name.clone(), id.clone());
+                globals.defs.enums.insert(id.clone(), EnumDef { type_params, variant_order, private, ..Default::default() });
+            }
+            _ => unreachable!("a struct or enum declaration"),
         }
         globals.pending.insert(id);
     }
@@ -657,13 +672,9 @@ fn define_enum(
     check_type_param_binders(type_params, span, globals, diags);
     let params: HashSet<String> = type_params.iter().cloned().collect();
     let mut resolved: HashMap<String, Vec<Type>> = HashMap::new();
-    let mut order = Vec::new();
     for variant in variants {
+        // A duplicate is reported where the variants are declared.
         if resolved.contains_key(&variant.name) {
-            diags.push(Diagnostic::error(
-                variant.span,
-                format!("duplicate variant {} in sum type {name}", variant.name),
-            ));
             continue;
         }
         let mut slots = Vec::new();
@@ -673,11 +684,9 @@ fn define_enum(
             }
         }
         resolved.insert(variant.name.clone(), slots);
-        order.push(variant.name.clone());
     }
     if let Some(def) = globals.defs.enums.get_mut(&id) {
         def.variants = resolved;
-        def.variant_order = order;
     }
 }
 

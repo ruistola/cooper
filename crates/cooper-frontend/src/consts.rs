@@ -16,7 +16,8 @@ use crate::resolve::{self, Globals};
 use crate::typecheck::{decode_number_literal, decode_string_literal, LiteralValue};
 use crate::types::{integer_bits, integer_range, is_float_name, is_integer_name, Type, DEFAULT_FLOAT, DEFAULT_INT, INDEX_INT, SIGNED_INTS};
 
-/// A constant's value. A char is an `Int` of its code point.
+/// A constant's value. A char is an `Int` of its code point, and a variant of an
+/// enumeration (in its `VARIANTS`) is its name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConstValue {
     Int(i128),
@@ -24,6 +25,7 @@ pub enum ConstValue {
     Bool(bool),
     Str(String),
     Array(Vec<ConstValue>),
+    Variant(String),
 }
 
 impl ConstValue {
@@ -87,6 +89,17 @@ pub(crate) fn evaluate(
             }
         }
     }
+    // Before the constants, so that a constant can count an enumeration's variants.
+    for &(file, stmt) in decls {
+        let StmtKind::EnumDecl { name, type_params, variants, .. } = &stmt.kind else { continue };
+        match evaluator.variant_values(file, type_params, variants) {
+            Ok(Some(values)) => {
+                evaluator.enum_values.insert(name.clone(), values);
+            }
+            Ok(None) => {}
+            Err(error) => errors.push(error),
+        }
+    }
     for &(_, stmt) in decls {
         let StmtKind::ConstDecl { name, .. } = &stmt.kind else { continue };
         if !evaluator.decls.contains_key(name.as_str()) {
@@ -96,19 +109,8 @@ pub(crate) fn evaluate(
             errors.push((file, diag));
         }
     }
-    let mut values = HashMap::new();
-    for &(file, stmt) in decls {
-        let StmtKind::EnumDecl { name, type_params, variants, .. } = &stmt.kind else { continue };
-        match evaluator.variant_values(file, type_params, variants) {
-            Ok(Some(v)) => {
-                values.insert(name.clone(), v);
-            }
-            Ok(None) => {}
-            Err(error) => errors.push(error),
-        }
-    }
     let constants = evaluator.done.into_iter().filter_map(|(name, c)| Some((name, c?))).collect();
-    (constants, values, errors)
+    (constants, evaluator.enum_values, errors)
 }
 
 /// Evaluate the constant declaration `stmt` in a function body, where `locals` are the
@@ -149,11 +151,13 @@ struct Evaluator<'a> {
     done: HashMap<String, Option<Constant>>,
     /// The constants being evaluated, innermost last.
     active: Vec<&'a str>,
+    /// The variant values of the module's enumerations, by name, once evaluated.
+    enum_values: HashMap<String, Vec<i128>>,
 }
 
 impl<'a> Evaluator<'a> {
     fn new(files: &'a [(&'a Globals, &'a HashMap<String, Globals>)], locals: &'a HashMap<String, Constant>) -> Self {
-        Evaluator { decls: HashMap::new(), files, locals, done: HashMap::new(), active: Vec::new() }
+        Evaluator { decls: HashMap::new(), files, locals, done: HashMap::new(), active: Vec::new(), enum_values: HashMap::new() }
     }
 
     /// The module's constant `name`, evaluated on first use.
@@ -335,12 +339,36 @@ impl<'a> Evaluator<'a> {
                 },
                 None => Ok(globals.consts.get(name).cloned()),
             },
+            ExprKind::Field { target, name, .. } if name == "VARIANTS" => self.variants(file, target),
             ExprKind::Field { target, name, .. } => match &target.kind {
                 ExprKind::Ident(module) => Ok(modules.get(module).and_then(|interface| interface.consts.get(name)).cloned()),
                 _ => Ok(None),
             },
             _ => Ok(None),
         }
+    }
+
+    /// `E.VARIANTS`, where `target` names the enum `E`, as `Color` or `geo.Color`.
+    fn variants(&self, file: usize, target: &Expr) -> Eval<Option<Constant>> {
+        let globals = self.files[file].0;
+        // Imported types are in the symbol table by their qualified name.
+        let id = match &target.kind {
+            ExprKind::Ident(name) => globals.enum_id(name),
+            ExprKind::Field { target, name, .. } => match &target.kind {
+                ExprKind::Ident(module) => globals.enum_id(&format!("{module}.{name}")),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((id, def)) = id.and_then(|id| Some((id.clone(), globals.defs.enums.get(&id)?))) else {
+            return Ok(None);
+        };
+        // The module's own enumerations have their values here until evaluation ends.
+        if def.values.is_none() && !(id.module == globals.module && self.enum_values.contains_key(&id.name)) {
+            let message = format!("{} has no VARIANTS: {NO_VARIANTS}", id.name);
+            return Err((file, Diagnostic::error(target.span, message)));
+        }
+        Ok(Some(variants(Type::Enum { id, type_args: Vec::new() }, &def.variant_order)))
     }
 
     fn binary(&mut self, file: usize, op: BinaryOp, lhs: &Expr, rhs: &Expr, want: Option<&Type>) -> Result<(Type, ConstValue), String> {
@@ -388,6 +416,14 @@ impl<'a> Evaluator<'a> {
         })
     }
 }
+
+/// `VARIANTS` of the enumeration `sum`, whose variants are `order`.
+pub(crate) fn variants(sum: Type, order: &[String]) -> Constant {
+    let value = ConstValue::Array(order.iter().map(|v| ConstValue::Variant(v.clone())).collect());
+    Constant { ty: Type::StaticArray(Box::new(sum), order.len() as u64), value }
+}
+
+pub(crate) const NO_VARIANTS: &str = "only an enum without payloads or type parameters lists its variants";
 
 const NOT_CONSTANT: &str = "a constant expression uses only literals, operators, conversions, and other constants";
 

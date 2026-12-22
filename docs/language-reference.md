@@ -122,7 +122,7 @@ kind := match n with {               # integer, bool, tuple, struct, or sum-type
 
 * Comments run from `#` to the end of the line, and need a space after the `#`: `#name` is a
   directive ([Syntax](./syntax.md#comments-documentation-directives)): `#private`, `#testOnly`,
-  `#testAccess`, `#local`, `#noalloc`, or `#test`. Source is UTF-8; only comments, strings, and
+  `#testAccess`, `#local`, `#noalloc`, `#test`, or `#deprecated("message")`. Source is UTF-8; only comments, strings, and
   char literals (`'x'`, `'\n'`, `'\u{1F600}'`) may hold non-ASCII text.
 * Identifiers are `[A-Za-z_][A-Za-z0-9_]*`. Types are PascalCase, constants are
   SCREAMING_SNAKE_CASE, and everything else is camelCase. Casing matters to the compiler only in patterns (below).
@@ -151,6 +151,7 @@ optional trailing comma.
 file       ::= fileDirective* useBlock* decl*
 fileDirective ::= "#private" | "#testOnly" | "#testAccess"   # visibility, test code (Modules and Projects)
 directive  ::= "#local" | "#noalloc" | "#test"        # prefixes a local variable's declaration | a module-level func
+             | "#deprecated" ("(" string ")")?        # prefixes a module-level declaration; no space before "("
 useBlock   ::= "use" "{" useItem* "}"                 # items: comma-separated
 useItem    ::= path ("as" ident)?                     # a module
 path       ::= ident ("." ident)*

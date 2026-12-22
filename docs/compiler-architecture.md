@@ -48,6 +48,7 @@ Most files start with a `//!` comment explaining their design. This document is 
 | `semantic.rs` | pass 3: every path returns, no unreachable code |
 | `builtins.rs` | methods the compiler implements on built-in types |
 | `stdlib.rs` | the standard library modules, home modules of built-in types, compiler-provided functions |
+| `deprecated.rs` | warnings at uses of `#deprecated` declarations of other modules |
 | `index.rs` | position index for tools: references, declarations, documentation |
 | `diag.rs` | spans and diagnostics |
 

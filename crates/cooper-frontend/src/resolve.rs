@@ -89,6 +89,14 @@ pub struct Requirement {
     pub origin: String,
 }
 
+/// A declaration as other modules reach it: a module-level item by its name, or a method by
+/// the type it is declared on and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Declared {
+    Item(String),
+    Method(TypeId, String),
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Globals {
     /// The dotted path of the module whose declarations this table resolves; new
@@ -118,6 +126,8 @@ pub struct Globals {
     /// The names declared by the module's code that only test code can see, which the
     /// production view leaves out; for a better diagnostic when production code uses one.
     pub test_code: HashSet<String>,
+    /// The module's declarations marked `#deprecated`, with each one's message.
+    pub deprecated: HashMap<Declared, Option<String>>,
     /// The aliases this module declares, by name, to the span of the declaration, whether
     /// resolved yet or not.
     alias_spans: HashMap<String, Span>,

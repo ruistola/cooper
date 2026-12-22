@@ -98,7 +98,7 @@ impl Parser {
 
     /// A string literal: plain, or interpolated when it has holes. Each hole's source
     /// is parsed as an expression on its own, with spans placing it in the file.
-    fn string_literal(&mut self, token: &Token) -> PResult<ExprKind> {
+    pub(super) fn string_literal(&mut self, token: &Token) -> PResult<ExprKind> {
         let text = &token.text;
         let inner = &text[1..text.len() - 1];
         let base = token.span.start + 1;

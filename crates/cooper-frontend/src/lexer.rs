@@ -365,7 +365,7 @@ pub(crate) fn hole_end(rest: &[u8]) -> Option<usize> {
 }
 
 /// The names of the compiler directives.
-pub const DIRECTIVES: [&str; 6] = ["private", "testOnly", "testAccess", "local", "noalloc", "test"];
+pub const DIRECTIVES: [&str; 7] = ["private", "testOnly", "testAccess", "local", "noalloc", "test", "deprecated"];
 
 /// A lexed token: its kind, the exact source slice it spans, and that span.
 #[derive(Debug, Clone)]
@@ -406,6 +406,8 @@ pub fn tokenize_with_docs(src: &str) -> Result<(Vec<Token>, Docs), Diagnostic> {
     let mut docs = Docs::new();
     // The comment lines of the block just read: each line's end offset and text.
     let mut block: Vec<(usize, String)> = Vec::new();
+    // Whether the tokens being read are a directive's argument, `("text")`.
+    let mut in_argument = false;
     let mut lex = TokenKind::lexer(src);
     while let Some(result) = lex.next() {
         let span: Span = lex.span().into();
@@ -435,7 +437,12 @@ pub fn tokenize_with_docs(src: &str) -> Result<(Vec<Token>, Docs), Diagnostic> {
             }
             continue;
         }
-        if kind == TokenKind::Directive && block.last().is_some_and(|(end, _)| breaks(src, *end, span.start) == 1) {
+        let argument = in_argument
+            || (kind == TokenKind::OpenParen && tokens.last().is_some_and(|t| t.kind == TokenKind::Directive && t.span.end == span.start));
+        in_argument = argument && kind != TokenKind::CloseParen;
+        // A directive follows the comment on the next line; its argument, on the directive's line.
+        let gap = usize::from(kind == TokenKind::Directive);
+        if (kind == TokenKind::Directive || argument) && block.last().is_some_and(|(end, _)| breaks(src, *end, span.start) == gap) {
             // The comment documents the declaration the directive stands before.
             if let Some((end, _)) = block.last_mut() {
                 *end = span.end;

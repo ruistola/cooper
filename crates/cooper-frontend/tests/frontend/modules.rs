@@ -377,6 +377,53 @@ fn the_standard_io_module_is_provided_by_the_compiler() {
 }
 
 #[test]
+fn uses_of_a_deprecated_declaration_in_other_modules_are_warned_of() {
+    let geo = "#deprecated(\"use size\")
+func area(): i32 {
+  return 1
+}
+#deprecated
+struct Point { x: i32 }
+(p: Point) func len(): i32 { return area() }
+#deprecated(\"gone\")
+(p: Point) func old(): i32 { return 0 }
+#deprecated
+const LIMIT: i32 = 3
+#test
+func areaIsOne() {
+  n := area()
+}";
+    let main = "use {\n  geo,\n}
+func main() {
+  n := geo.area()
+  let p: geo.Point
+  m := p.old() + p.len()
+  k := match n with {
+    geo.LIMIT => 1
+    _ => 0
+  }
+  s := \"{geo.area()}\"
+}
+#deprecated
+func legacy(): i32 {
+  return geo.area()
+}";
+    let diags = project_diags(&[("geo", geo), ("main", main)]);
+    assert!(diags.iter().all(|d| d.severity == cooper_frontend::diag::Severity::Warning && d.file.as_deref() == Some("main")));
+    let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`geo.area` is deprecated: use size",
+            "`geo.Point` is deprecated",
+            "`Point.old` is deprecated: gone",
+            "`geo.LIMIT` is deprecated",
+            "`geo.area` is deprecated: use size",
+        ]
+    );
+}
+
+#[test]
 fn constants_are_used_across_modules_qualified() {
     project_ok(&[
         ("sizes", "const PAGE: i64 = 4096\nconst PAGES: i64 = 4\ntype Size = i64"),

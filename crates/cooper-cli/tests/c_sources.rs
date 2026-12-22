@@ -44,7 +44,8 @@ fn c_sources_store_cooper_pointers_through_the_runtime() {
 
     let loaded = cooper_cli::load(&root).unwrap();
     let executable = cooper_cli::build(&loaded.project, &loaded.native, &loaded.build_dir, Default::default())
-        .unwrap_or_else(|e| panic!("{e}"));
+        .unwrap_or_else(|e| panic!("{e}"))
+        .executable;
     let run = Command::new(&executable).env("COOPER_GC", "stress,checkmark").output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
 }

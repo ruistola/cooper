@@ -8,8 +8,8 @@ covers the rules behind them.
 * `# text` is a comment, to the end of the line. The space matters: `#name` is a directive.
 * A comment block directly above a declaration is its documentation, as in Go. A blank line detaches it. Tools show
   it; other comments are dropped.
-* Directives add checks and limit visibility. Deleting one never changes what a program that still compiles does.
-  An unknown directive is an error.
+* Directives add checks, limit visibility, and mark what is deprecated. Deleting one never changes what a program
+  that still compiles does. An unknown directive is an error.
 
 | Directive | Placement | Asserts |
 |---|---|---|
@@ -19,6 +19,7 @@ covers the rules behind them.
 | `#local` | before a local variable's declaration | the variable stays in its frame ([Allocation directives](./memory.md#allocation-directives)) |
 | `#noalloc` | before a module-level function or method | it allocates nothing on the heap (same) |
 | `#test` | before a module-level function | the function is a test that passes ([Tests](./modules-and-projects.md#tests)) |
+| `#deprecated`, `#deprecated("message")` | before a module-level declaration | other modules should stop using it (below) |
 
 A file directive goes before the file's `use` block and declarations, after any opening comments. Any other
 directive goes after the doc comment, on the lines above its target or earlier on the same line:
@@ -30,6 +31,15 @@ func step(s: State^) {
     #local scratch := [0, 0, 0]
     …
 }
+```
+
+A directive's argument is a plain string in parentheses that touch its name. A use of a `#deprecated` declaration
+from another module is a warning, with the message if there is one; warnings are reported but do not stop the
+build. Uses within the declaring module, and inside another deprecated declaration, are not reported.
+
+```
+#deprecated("use geometry.size")
+func area(s: Shape): i32 { … }
 ```
 
 ## Source text

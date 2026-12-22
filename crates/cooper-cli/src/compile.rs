@@ -52,7 +52,10 @@ pub enum BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BuildError::Diagnostics(diags) => write!(f, "{} error(s) reported", diags.len()),
+            BuildError::Diagnostics(diags) => {
+                let errors = diags.iter().filter(|d| d.severity == cooper_frontend::diag::Severity::Error).count();
+                write!(f, "{errors} error(s) reported")
+            }
             BuildError::Library => write!(f, "a library has no `main` to build an executable from"),
             BuildError::Lower(error) => write!(f, "{error}"),
             BuildError::Codegen(error) => write!(f, "{error}"),
@@ -76,10 +79,15 @@ impl BuildError {
 
 impl std::error::Error for BuildError {}
 
-/// Build `project` into an executable in `build_dir`, returning the executable's path.
-/// The emitted IR (`<name>.ll`) and the runtime source are left beside it. The program
-/// is linked with the C code `native` names.
-pub fn build(project: &Project, native: &Native, build_dir: &Path, options: Options) -> Result<PathBuf, BuildError> {
+/// A built program: the executable, and the warnings of its source.
+pub struct Built {
+    pub executable: PathBuf,
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Build `project` into an executable in `build_dir`. The emitted IR (`<name>.ll`) and the
+/// runtime source are left beside it. The program is linked with the C code `native` names.
+pub fn build(project: &Project, native: &Native, build_dir: &Path, options: Options) -> Result<Built, BuildError> {
     if project.manifest.kind == ProjectKind::Library {
         return Err(BuildError::Library);
     }
@@ -87,17 +95,18 @@ pub fn build(project: &Project, native: &Native, build_dir: &Path, options: Opti
     let project = &cooper_frontend::stdlib::with_source_modules(project);
     let checked = cooper_frontend::check_project(project).map_err(BuildError::Diagnostics)?;
     let program = lower(&checked, &cooper_ir::Entry::Main, project)?;
-    link(project, &program, native, build_dir, options, &project.manifest.name)
+    let executable = link(project, &program, native, build_dir, options, &project.manifest.name)?;
+    Ok(Built { executable, warnings: checked.warnings })
 }
 
 /// Check `project` as building it and its tests would, short of generating code: the frontend's
 /// checks, and when its files use `#local` or `#noalloc`, those directives, of the program `main`
-/// starts and of the test program.
-pub fn check(project: &Project) -> Result<(), BuildError> {
+/// starts and of the test program. Returns the warnings.
+pub fn check(project: &Project) -> Result<Vec<Diagnostic>, BuildError> {
     let project = &cooper_frontend::stdlib::with_source_modules(project);
     let checked = cooper_frontend::check_tests(project).map_err(BuildError::Diagnostics)?;
     if checked.files.iter().all(|f| f.contracts.local.is_empty() && f.contracts.noalloc.is_empty()) {
-        return Ok(());
+        return Ok(checked.warnings);
     }
     if project.manifest.kind != ProjectKind::Library {
         lower(&checked, &cooper_ir::Entry::Main, project)?;
@@ -106,7 +115,7 @@ pub fn check(project: &Project) -> Result<(), BuildError> {
     if !tests.is_empty() {
         lower(&checked, &cooper_ir::Entry::Tests(tests), project)?;
     }
-    Ok(())
+    Ok(checked.warnings)
 }
 
 /// Lower `checked`, built from `project`, starting at `entry`, rejecting a program that breaks
@@ -136,11 +145,12 @@ pub fn allocations(project: &Project) -> Result<Vec<cooper_ir::Allocation>, Buil
     Ok(allocations)
 }
 
-/// A built test program: the executable, and the name of each test, in the order the
-/// executable numbers them (`COOPER_TEST=n` runs the `n`th).
+/// A built test program: the executable, the name of each test, in the order the
+/// executable numbers them (`COOPER_TEST=n` runs the `n`th), and the warnings of its source.
 pub struct TestBuild {
     pub executable: PathBuf,
     pub tests: Vec<String>,
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Build the test program of `project`: every function marked `#test` is a test. The executable
@@ -156,12 +166,12 @@ pub fn build_tests(project: &Project, native: &Native, build_dir: &Path, options
     });
     let names: Vec<String> = names.collect();
     if tests.is_empty() {
-        return Ok(TestBuild { executable: PathBuf::new(), tests: names });
+        return Ok(TestBuild { executable: PathBuf::new(), tests: names, warnings: checked.warnings });
     }
     let program = lower(&checked, &cooper_ir::Entry::Tests(tests), project)?;
     let name = format!("{}-test", project.manifest.name);
     let executable = link(project, &program, native, build_dir, options, &name)?;
-    Ok(TestBuild { executable, tests: names })
+    Ok(TestBuild { executable, tests: names, warnings: checked.warnings })
 }
 
 /// The functions of a checked project marked `#test`.

@@ -92,7 +92,8 @@ fn check_program(path: &Path, build_root: &Path, release: bool) -> Result<(), St
                 diags.iter().map(|d| &d.message).collect::<Vec<_>>()
             ),
             other => other.to_string(),
-        })?;
+        })?
+        .executable;
     let ir = std::fs::read_to_string(executable.with_extension("ll")).map_err(|e| e.to_string())?;
     let unguarded = unguarded_stores(&ir);
     if !unguarded.is_empty() {

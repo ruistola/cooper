@@ -331,6 +331,20 @@ fn local_and_noalloc_directives_prefix_what_they_assert_of() {
 }
 
 #[test]
+fn deprecated_directive_takes_an_optional_message() {
+    let src = "# Does nothing.\n#deprecated(\"use g\")\nfunc f() {}\n#deprecated\nstruct T { n: i32 }";
+    let (tokens, docs) = lexer::tokenize_with_docs(src).expect("lexing succeeds");
+    let result = parser::parse_with_docs(tokens, docs);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let messages: Vec<Option<&str>> = result.contracts.deprecated.iter().map(|d| d.message.as_deref()).collect();
+    assert_eq!(messages, [Some("use g"), None]);
+    assert_eq!(result.docs.get(&result.decls[0].span.start).map(String::as_str), Some("Does nothing."));
+    err("func f() {\n  #deprecated\n  x := 1\n}", "`#deprecated` goes before a module-level declaration");
+    err("#noalloc(\"why\")\nfunc f() {}", "`#noalloc` takes no argument");
+    err("#deprecated(\"use {g}\")\nfunc f() {}", "a directive's argument is a string without holes");
+}
+
+#[test]
 fn test_directive_marks_a_function_without_parameters_or_result() {
     let src = "# Comments may open a file.\n\n#private\n#testOnly\nuse { std.testing }\n#test\nfunc adds() {}\nfunc helper() {}";
     let (tokens, docs) = lexer::tokenize_with_docs(src).expect("lexing succeeds");

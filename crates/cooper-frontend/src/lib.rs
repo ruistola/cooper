@@ -14,6 +14,7 @@
 pub mod ast;
 mod builtins;
 pub mod consts;
+mod deprecated;
 pub mod diag;
 mod infer;
 pub mod index;

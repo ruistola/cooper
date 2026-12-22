@@ -440,15 +440,24 @@ pub struct FuncDecl {
     pub span: Span,
 }
 
-/// What a file's `#local`, `#noalloc`, and `#test` directives assert, for the compiler to check
-/// once it has decided where each allocation goes, or to run as tests. Each keeps the
-/// directive's span, where a broken assertion is reported.
+/// What a file's `#local`, `#noalloc`, `#test`, and `#deprecated` directives assert, for the
+/// compiler to check once it has decided where each allocation goes, to run as tests, or to
+/// warn of at uses. Each assertion keeps the directive's span, where a broken one is reported.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Contracts {
     pub local: Vec<LocalContract>,
     pub noalloc: Vec<NoallocContract>,
     /// The spans of the functions marked `#test`.
     pub tests: Vec<Span>,
+    pub deprecated: Vec<Deprecation>,
+}
+
+/// `#deprecated` on the module-level declaration at `declaration`: other modules' uses of it
+/// are warned of, with the directive's message if it has one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Deprecation {
+    pub declaration: Span,
+    pub message: Option<String>,
 }
 
 /// `#local` on a binding: the variable declared at `binding` stays in its frame, and so does

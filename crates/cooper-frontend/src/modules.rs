@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Stmt, StmtKind, TypeExpr, TypeExprKind, UseSpec};
-use crate::diag::{Diagnostic, Span};
+use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer;
 use crate::parser;
 use crate::project::{Module, ModulePath, Project};
@@ -34,9 +34,13 @@ use crate::{semantic, typecheck};
 /// induced the edge so a cycle can be reported at the source that closes it.
 type Edges = Vec<HashMap<usize, (Span, String)>>;
 
-/// Analyze every module of `project` as [`check_tests`] does, returning all diagnostics.
+/// Analyze every module of `project` as [`check_tests`] does, returning all diagnostics: the
+/// errors, or when there are none, the warnings.
 pub fn analyze(project: &Project) -> Vec<Diagnostic> {
-    check_tests(project).err().unwrap_or_default()
+    match check_tests(project) {
+        Ok(checked) => checked.warnings,
+        Err(diagnostics) => diagnostics,
+    }
 }
 
 /// One type-checked source file: its module, name, and declarations, the symbol table
@@ -54,11 +58,13 @@ pub struct CheckedFile {
     pub contracts: crate::ast::Contracts,
 }
 
-/// A whole type-checked project: every file, its modules in dependency order, and
-/// the definitions of every struct and sum type the project declares.
+/// A whole type-checked project: every file, its modules in dependency order, the
+/// definitions of every struct and sum type the project declares, and the warnings of a
+/// project without errors.
 pub struct CheckedProject {
     pub files: Vec<CheckedFile>,
     pub defs: TypeDefs,
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Which code an analysis sees. Test code, the `#testOnly` files and the `#test` functions,
@@ -96,8 +102,9 @@ fn check_view(project: &Project, view: View) -> Result<(CheckedProject, bool), V
     if !parsed.errors.is_empty() {
         return Err(parsed.errors);
     }
-    let (diagnostics, checked) = analyze_parsed(parsed.modules, &parsed.test_modules);
-    if diagnostics.is_empty() {
+    let (diagnostics, mut checked) = analyze_parsed(parsed.modules, &parsed.test_modules);
+    if diagnostics.iter().all(|d| d.severity == Severity::Warning) {
+        checked.warnings = diagnostics;
         Ok((checked, parsed.has_test_code))
     } else {
         Err(diagnostics)
@@ -117,7 +124,7 @@ pub struct Analysis {
 /// parse errors do not stop the analysis, and the checked form is returned however many
 /// diagnostics there are, so that hover, go-to-definition, and documentation keep working in a
 /// file with an error in it. A module whose declarations do not resolve has no checked files.
-/// The diagnostics are the production view's, or when it has none, the tests' view's.
+/// The diagnostics are the production view's when it has errors, and otherwise the tests' view's.
 pub fn analyze_lenient(project: &Project) -> Analysis {
     let project = &crate::stdlib::with_source_modules(project);
     let lenient = |view| {
@@ -132,7 +139,7 @@ pub fn analyze_lenient(project: &Project) -> Analysis {
         return production;
     }
     let (mut tests, _) = lenient(View::Tests);
-    if !production.diagnostics.is_empty() {
+    if production.diagnostics.iter().any(|d| d.severity == Severity::Error) {
         tests.diagnostics = production.diagnostics;
     }
     tests
@@ -165,7 +172,7 @@ fn analyze_parsed(mut parsed: Vec<ParsedModule>, test_modules: &HashSet<ModulePa
         Ok(order) => order,
         Err(cycle_diags) => {
             diags.extend(cycle_diags);
-            return (diags, CheckedProject { files: Vec::new(), defs: TypeDefs::default() });
+            return (diags, CheckedProject { files: Vec::new(), defs: TypeDefs::default(), warnings: Vec::new() });
         }
     };
 
@@ -212,7 +219,7 @@ fn analyze_parsed(mut parsed: Vec<ParsedModule>, test_modules: &HashSet<ModulePa
                 .collect::<Vec<_>>()
         })
         .collect();
-    (diags, CheckedProject { files, defs })
+    (diags, CheckedProject { files, defs, warnings: Vec::new() })
 }
 
 /// A module whose files have been parsed. Top-level declarations unite across files
@@ -560,6 +567,9 @@ fn analyze_module(
             interface = strip_imports(globals, imports);
         }
     }
+    for file in &module.files {
+        crate::deprecated::mark(&file.decls, &file.contracts.deprecated, &mut interface);
+    }
 
     let mut checked = Vec::new();
     if diags.is_empty() {
@@ -575,6 +585,12 @@ fn analyze_module(
             (pass_diags, checked) = check_bodies(module, &file_imports, &mut interface, interfaces);
         }
         diags.extend(pass_diags);
+        if diags.is_empty() {
+            for ((file, imports), (_, typed)) in module.files.iter().zip(&file_imports).zip(&checked) {
+                let warnings = crate::deprecated::warnings(&file.decls, &file.contracts.deprecated, typed, &imports.modules, interfaces);
+                diags.extend(warnings.into_iter().map(|d| d.in_file(&file.name)));
+            }
+        }
     }
     (diags, interface, checked)
 }

@@ -75,6 +75,12 @@ pub fn parse_with_docs(tokens: Vec<Token>, mut docs: crate::lexer::Docs) -> Pars
     }
 }
 
+/// A directive prefixing a declaration or statement, with its argument and the argument's span.
+struct Directive {
+    token: Token,
+    argument: Option<(String, Span)>,
+}
+
 /// Unwinds the current production to the nearest recovery point. The diagnostic is
 /// already recorded by the time this is returned, so recovery sites only need to
 /// resynchronize.
@@ -436,20 +442,47 @@ impl Parser {
     }
 
     /// The directives prefixing a declaration or statement.
-    pub(super) fn prefix_directives(&mut self) -> Vec<Token> {
+    pub(super) fn prefix_directives(&mut self) -> Vec<Directive> {
         let mut directives = Vec::new();
         while self.peek().kind == Directive {
-            directives.push(self.advance());
+            let token = self.advance();
+            let argument = match self.peek() {
+                // The parenthesis must touch the name: `#local (a, b) := …` prefixes a tuple binding.
+                next if next.kind == OpenParen && next.span.start == token.span.end => self.directive_argument().ok(),
+                _ => None,
+            };
+            directives.push(Directive { token, argument });
         }
         directives
+    }
+
+    /// A directive's argument: `("text")`, a string without holes.
+    fn directive_argument(&mut self) -> PResult<(String, Span)> {
+        let open = self.expect(OpenParen)?;
+        let literal = self.expect(Str)?;
+        let text = match self.string_literal(&literal)? {
+            ExprKind::Str(text) => crate::typecheck::decode_string_literal(&text)
+                .map_err(|escape| self.error(literal.span, format!("unknown escape {escape}")))?,
+            _ => return Err(self.error(literal.span, "a directive's argument is a string without holes")),
+        };
+        let close = self.expect(CloseParen)?;
+        // The end of the line after `)` reads as a statement terminator.
+        if self.peek().kind == Semicolon {
+            self.advance();
+        }
+        Ok((text, open.span.to(close.span)))
     }
 
     /// Record what `directives` assert of `stmt`, the declaration or statement they prefix, or
     /// report that they do not apply to it. `top_level` says whether `stmt` is a module-level
     /// declaration.
-    pub(super) fn apply_directives(&mut self, directives: Vec<Token>, stmt: &Stmt, top_level: bool) {
-        for directive in directives {
+    pub(super) fn apply_directives(&mut self, directives: Vec<Directive>, stmt: &Stmt, top_level: bool) {
+        for Directive { token: directive, argument } in directives {
             let span = directive.span;
+            if let Some((_, argument_span)) = argument.as_ref().filter(|_| directive.text != "#deprecated") {
+                self.error(*argument_span, format!("`{}` takes no argument", directive.text));
+                continue;
+            }
             match (directive.text.as_str(), &stmt.kind) {
                 ("#local", StmtKind::VarDecl { init, .. }) if !top_level => self.contracts.local.push(LocalContract {
                     directive: span,
@@ -477,6 +510,13 @@ impl Parser {
                 }
                 ("#test", _) => {
                     self.error(span, "`#test` goes before a module-level function");
+                }
+                ("#deprecated", _) if top_level => {
+                    let message = argument.map(|(text, _)| text);
+                    self.contracts.deprecated.push(Deprecation { declaration: stmt.span, message });
+                }
+                ("#deprecated", _) => {
+                    self.error(span, "`#deprecated` goes before a module-level declaration");
                 }
                 _ => {
                     self.error(span, format!("`{}` applies to the whole file and goes before the `use` block", directive.text));

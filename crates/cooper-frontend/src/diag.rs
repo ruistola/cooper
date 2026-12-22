@@ -47,11 +47,20 @@ impl From<Range<usize>> for Span {
     }
 }
 
-/// A located compiler error with an optional explanatory note. `file` names the
-/// source file the span indexes into, set once a diagnostic leaves the per-file
-/// passes so a multi-file project can render each error against the right source.
+/// Whether a diagnostic stops compilation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    /// Reported, but the program still compiles: a use of a `#deprecated` declaration.
+    Warning,
+}
+
+/// A located compiler error or warning with an optional explanatory note. `file` names
+/// the source file the span indexes into, set once a diagnostic leaves the per-file
+/// passes so a multi-file project can render each one against the right source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
+    pub severity: Severity,
     pub span: Span,
     pub message: String,
     pub note: Option<String>,
@@ -61,11 +70,16 @@ pub struct Diagnostic {
 impl Diagnostic {
     pub fn error(span: Span, message: impl Into<String>) -> Self {
         Diagnostic {
+            severity: Severity::Error,
             span,
             message: message.into(),
             note: None,
             file: None,
         }
+    }
+
+    pub fn warning(span: Span, message: impl Into<String>) -> Self {
+        Diagnostic { severity: Severity::Warning, ..Diagnostic::error(span, message) }
     }
 
     /// Attach a secondary note, rendered beneath the primary label.
@@ -83,13 +97,13 @@ impl Diagnostic {
     /// Render this diagnostic against `source`, labelling the file as `filename`.
     pub fn render(&self, filename: &str, source: &str) -> String {
         let range: Range<usize> = self.span.into();
-        let mut report = Report::build(ReportKind::Error, (filename, range.clone()))
+        let (kind, color) = match self.severity {
+            Severity::Error => (ReportKind::Error, Color::Red),
+            Severity::Warning => (ReportKind::Warning, Color::Yellow),
+        };
+        let mut report = Report::build(kind, (filename, range.clone()))
             .with_message(&self.message)
-            .with_label(
-                Label::new((filename, range))
-                    .with_message(&self.message)
-                    .with_color(Color::Red),
-            );
+            .with_label(Label::new((filename, range)).with_message(&self.message).with_color(color));
         if let Some(note) = &self.note {
             report = report.with_note(note);
         }

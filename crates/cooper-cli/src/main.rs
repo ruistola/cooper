@@ -2,6 +2,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use cooper_cli::{BuildError, Loaded, Options};
+use cooper_frontend::diag::Severity;
 use cooper_frontend::{Diagnostic, Project};
 
 const USAGE: &str = "usage: cooper check [--allocations] <source-file.coop | project-dir>\n       cooper <build|run> [--nil-panic] [--release] <source-file.coop | project-dir>\n       cooper test [--nil-panic] [--release] <project-dir | source-file.coop> [name-filter]";
@@ -77,6 +78,7 @@ fn test(loaded: &Loaded, options: Options, filter: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    report(&loaded.project, &built.warnings);
     if built.tests.is_empty() {
         println!("no tests: a test is a function marked `#test`");
         return ExitCode::SUCCESS;
@@ -113,7 +115,8 @@ fn test(loaded: &Loaded, options: Options, filter: Option<&str>) -> ExitCode {
 
 fn check(project: &Project) -> ExitCode {
     match cooper_cli::check(project) {
-        Ok(()) => {
+        Ok(warnings) => {
+            report(project, &warnings);
             println!("no errors.");
             ExitCode::SUCCESS
         }
@@ -141,10 +144,13 @@ fn report_allocations(project: &Project) -> ExitCode {
     }
 }
 
-/// Build the loaded program, reporting any failure, and return its executable.
+/// Build the loaded program, reporting its warnings or any failure, and return its executable.
 fn build(loaded: &Loaded, options: Options) -> Option<std::path::PathBuf> {
     match cooper_cli::build(&loaded.project, &loaded.native, &loaded.build_dir, options) {
-        Ok(executable) => Some(executable),
+        Ok(built) => {
+            report(&loaded.project, &built.warnings);
+            Some(built.executable)
+        }
         Err(error) => {
             report_build_error(&loaded.project, error);
             None
@@ -178,8 +184,11 @@ fn run(executable: &Path) -> ExitCode {
     }
 }
 
-/// Render every diagnostic against the source file it refers to.
+/// Render every diagnostic against the source file it refers to, then their count.
 fn report(project: &Project, diagnostics: &[Diagnostic]) {
+    if diagnostics.is_empty() {
+        return;
+    }
     for diag in diagnostics {
         let source = diag.file.as_deref().and_then(|name| {
             project
@@ -193,5 +202,11 @@ fn report(project: &Project, diagnostics: &[Diagnostic]) {
             .unwrap_or(("<unknown>", ""));
         eprint!("{}", diag.render(name, text));
     }
-    eprintln!("\n{} error(s) reported.", diagnostics.len());
+    let errors = diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
+    let summary = match (errors, diagnostics.len() - errors) {
+        (errors, 0) => format!("{errors} error(s)"),
+        (0, warnings) => format!("{warnings} warning(s)"),
+        (errors, warnings) => format!("{errors} error(s) and {warnings} warning(s)"),
+    };
+    eprintln!("\n{summary} reported.");
 }

@@ -239,14 +239,6 @@ impl<'g> TypeChecker<'g> {
             return;
         }
         let mut nested = false;
-        if let (PredicateSite::Conversion(name), Type::Enum { id, .. }) = (&predicate.site, &ty) {
-            if is_integer_name(name) {
-                if let Some(message) = enum_to_integer_error(&self.globals.defs, id, &ty, name) {
-                    self.err(predicate.span, message);
-                }
-                return;
-            }
-        }
         if let Some(Ok(params)) = params_needing(&predicate.kind, &ty, &self.globals.defs) {
             nested = true;
             if self.require(&params, &predicate.kind, predicate.span, |param| predicate.site.describe(param)) {
@@ -260,6 +252,7 @@ impl<'g> TypeChecker<'g> {
         if !holds(&predicate.kind, &ty, &self.globals.defs) {
             let message = match predicate.kind {
                 PredicateKind::Comparable => unmet(&predicate.kind, &ty, &self.globals.defs),
+                PredicateKind::Converts(_) if matches!(ty, Type::Enum { .. }) => unmet(&predicate.kind, &ty, &self.globals.defs),
                 _ => match predicate.site {
                     PredicateSite::Binary(op, other) => {
                         let (left, right) = self.shown_pair(&ty, &other);
@@ -276,7 +269,7 @@ impl<'g> TypeChecker<'g> {
                         } else {
                             let sources = match name.as_str() {
                                 "u64" => "numeric or a pointer",
-                                _ if crate::types::is_numeric_name(&name) => "numeric",
+                                _ if crate::types::is_numeric_name(&name) || self.type_params.contains(&name) => "numeric",
                                 _ => "an integer",
                             };
                             format!("cannot convert value of type {ty} to {name}; source must be {sources}")
@@ -344,6 +337,7 @@ impl PredicateSite {
             PredicateSite::Binary(op, _) => format!("uses {} on {param}", op.symbol()),
             PredicateSite::Unary(op) => format!("uses {} on {param}", op.symbol()),
             PredicateSite::Assignment(op, _) => format!("uses {} on {param}", op.symbol()),
+            PredicateSite::Conversion(name) if name == param => format!("converts to {param}"),
             PredicateSite::Conversion(name) => format!("converts a {param} to {name}"),
             PredicateSite::Index => format!("indexes with a {param}"),
             PredicateSite::ShiftCount => format!("shifts by a {param}"),
@@ -354,9 +348,10 @@ impl PredicateSite {
     }
 }
 
-/// Why the enum `ty` cannot convert to the integer type `target`, if it cannot: it is no
+/// Why `ty`, if it is an enum, cannot convert to the integer type `target`: it is no
 /// enumeration, or `target` cannot hold one of its values.
-fn enum_to_integer_error(defs: &TypeDefs, id: &crate::types::TypeId, ty: &Type, target: &str) -> Option<String> {
+fn enum_to_integer_error(defs: &TypeDefs, ty: &Type, target: &str) -> Option<String> {
+    let Type::Enum { id, .. } = ty else { return None };
     let def = defs.enums.get(id)?;
     let Some(values) = &def.values else {
         return Some(format!("cannot convert {ty} to {target}: only an enum without payloads or type parameters converts to an integer"));
@@ -377,7 +372,11 @@ pub(super) fn holds(kind: &PredicateKind, ty: &Type, defs: &TypeDefs) -> bool {
         PredicateKind::Comparable => incomparable_part(ty, defs).is_none(),
         PredicateKind::Formattable => !matches!(ty, Type::Module(_)),
         PredicateKind::Float => crate::types::is_float(ty),
-        PredicateKind::Address => is_numeric(ty) || is_primitive(ty, "char") || matches!(ty, Type::Pointer(_) | Type::Nil),
+        PredicateKind::Converts(target) => match ty {
+            Type::Enum { .. } => enum_to_integer_error(defs, ty, target).is_none(),
+            Type::Pointer(_) | Type::Nil => target == "u64",
+            _ => is_numeric(ty) || is_primitive(ty, "char"),
+        },
         PredicateKind::Literal { text, negated } => match ty {
             Type::Primitive(name) if is_integer_name(name) => integer_range_error(text, name, *negated).is_none(),
             _ => is_numeric(ty),
@@ -400,7 +399,8 @@ pub(super) fn unmet(kind: &PredicateKind, ty: &Type, defs: &TypeDefs) -> String 
         PredicateKind::Logical => format!("{ty} is neither bool nor an integer type"),
         PredicateKind::Formattable => format!("values of type {ty} cannot be formatted"),
         PredicateKind::Float => format!("{ty} is not a float type"),
-        PredicateKind::Address => format!("{ty} is neither a number nor a pointer"),
+        PredicateKind::Converts(target) => enum_to_integer_error(defs, ty, target)
+            .unwrap_or_else(|| format!("cannot convert {ty} to {target}: only a number, a char, or an enumeration converts to an integer")),
         PredicateKind::Literal { text, negated } => match ty {
             Type::Primitive(name) if is_integer_name(name) => {
                 integer_range_error(text, name, *negated).expect("an unmet literal is out of range")

@@ -40,6 +40,9 @@ impl<'g> TypeChecker<'g> {
             if is_numeric_name(name) || name == "string" || name == "char" {
                 return self.check_conversion(name, args, span);
             }
+            if self.type_params.contains(name) && self.lookup_var(name).is_none() {
+                return self.check_param_conversion(name, args, span);
+            }
         }
         if let Some(target) = self.enum_named(callee) {
             return self.check_enum_conversion(callee, target, args, span);
@@ -354,6 +357,22 @@ impl<'g> TypeChecker<'g> {
         Some(c_string)
     }
 
+    /// Type check a conversion `T(value)` to the type parameter `T`, which must be numeric,
+    /// from a number.
+    fn check_param_conversion(&mut self, name: &str, args: &[Expr], span: Span) -> Option<Type> {
+        let [arg] = args else {
+            self.err(span, format!("conversion to {name} takes exactly one argument, found {}", args.len()));
+            return None;
+        };
+        let target = Type::TypeParam(name.to_string());
+        self.expected = None;
+        let arg_type = self.check_expr(arg)?;
+        let site = || PredicateSite::Conversion(name.to_string());
+        self.predicate(PredicateKind::Numeric, target.clone(), span, site());
+        self.predicate(PredicateKind::Numeric, arg_type, arg.span, site());
+        Some(target)
+    }
+
     /// The enum `callee` names, as `Color` or `geo.Color`, when it names one and not a value.
     fn enum_named(&self, callee: &Expr) -> Option<Type> {
         let not_value = |name: &str| self.lookup_var(name).is_none() && !self.globals.vars.contains_key(name);
@@ -388,8 +407,9 @@ impl<'g> TypeChecker<'g> {
     }
 
     /// Type check an explicit conversion `T(value)`: to a numeric type from any numeric
-    /// type (and to `u64` from a pointer, its address), or to `string` from any value,
-    /// which it formats. The result is `T`.
+    /// type (to an integer type also from a `char` or an enumeration, and to `u64` from a
+    /// pointer, its address), or to `string` from any value, which it formats. The result
+    /// is `T`.
     fn check_conversion(&mut self, name: &str, args: &[Expr], span: Span) -> Option<Type> {
         if args.len() != 1 {
             self.err(
@@ -402,12 +422,10 @@ impl<'g> TypeChecker<'g> {
         let arg_type = self.check_expr(&args[0])?;
         let kind = match name {
             "string" => PredicateKind::Formattable,
-            // A pointer's address is a `u64`.
-            "u64" => PredicateKind::Address,
             // A char is made from an integer and unmade into one.
             "char" => PredicateKind::Integer,
             _ if crate::types::is_float_name(name) => PredicateKind::Numeric,
-            _ => PredicateKind::Ordered,
+            _ => PredicateKind::Converts(name.to_string()),
         };
         self.predicate(kind, arg_type, args[0].span, PredicateSite::Conversion(name.to_string()));
         Some(Type::Primitive(name.to_string()))

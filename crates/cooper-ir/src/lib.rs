@@ -1789,7 +1789,8 @@ impl Lower<'_> {
         if let ExprKind::Ident(name) = &callee.kind {
             // A conversion to `string` of anything but a number or `bool` is expanded
             // after monomorphization, when its operand's type is concrete.
-            if is_numeric_name(name) || name == "string" || name == "char" {
+            let to_param = matches!(result, Type::TypeParam(param) if param == name);
+            if is_numeric_name(name) || name == "string" || name == "char" || to_param {
                 return Ok(IrExprKind::Convert(Box::new(self.expr(&args[0])?)));
             }
         }

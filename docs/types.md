@@ -128,6 +128,8 @@ max(true, false)       # error: values of type bool cannot be ordered
 
 * Requirements are never declared, and never select an implementation: every instantiation compiles the same body.
 * A literal requires a type that holds it: comparing `x > 300` excludes `u8`.
+* A conversion to a type parameter, `T(x)`, requires a number of both: `x * T(math.PI)`. A conversion of one to an
+  integer type, `u64(e)`, also accepts an enumeration whose values the integer type holds.
 * Only module-level declarations have requirements; a nested generic function cannot use operators on its own
   parameters.
 

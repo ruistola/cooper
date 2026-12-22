@@ -375,7 +375,7 @@ pub(crate) fn incomparable_given(t: &Type, defs: &TypeDefs, params: &mut Vec<Str
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PredicateKind {
     Numeric,
-    /// A number or a `char`: what `<` orders, and what converts to an integer.
+    /// A number or a `char`: what `<` orders.
     Ordered,
     Addable,
     Integer,
@@ -385,8 +385,9 @@ pub enum PredicateKind {
     /// Any value: the operand of `string(x)`.
     Formattable,
     Float,
-    /// A number or a pointer: the operand of `u64(x)`.
-    Address,
+    /// What converts to the integer type it names: a number, a `char`, an enumeration whose
+    /// values the type holds, and for `u64` a pointer (its address).
+    Converts(String),
     /// A number the integer literal `text`, `negated` or not, fits: what a generic body's
     /// literal needs of the type parameter it takes.
     Literal { text: String, negated: bool },

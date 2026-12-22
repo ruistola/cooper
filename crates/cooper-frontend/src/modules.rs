@@ -25,8 +25,8 @@ use crate::diag::{Diagnostic, Span};
 use crate::lexer;
 use crate::parser;
 use crate::project::{Module, ModulePath, Project};
-use crate::resolve::{self, Globals, Signature};
-use crate::types::{TypeDefs, TypeId};
+use crate::resolve::{self, Callable, Globals, Signature};
+use crate::types::{PredicateKind, TypeDefs, TypeId};
 use crate::{semantic, typecheck};
 
 /// The dependency edges of the module graph: for each module, the set of modules it
@@ -561,28 +561,58 @@ fn analyze_module(
 
     let mut checked = Vec::new();
     if diags.is_empty() {
-        // Bodies are checked per file against the module's declarations plus that
-        // file's imports, so type and semantic diagnostics carry their file too.
-        for (file, imports) in module.files.iter().zip(&file_imports) {
-            let globals = imports.overlay(&interface);
-            let mut typed = typecheck::check(&file.decls, &globals, &imports.modules);
-            let type_diags = std::mem::take(&mut typed.diags);
-            if type_diags.is_empty() {
-                diags.extend(
-                    semantic::analyze(&file.decls, &globals)
-                        .into_iter()
-                        .map(|d| d.in_file(&file.name)),
-                );
-            } else {
-                diags.extend(type_diags.into_iter().map(|d| d.in_file(&file.name)));
-            }
-            checked.push((globals, typed));
+        // A body's literals take their types before the module's own generic declarations have
+        // their requirements, so a literal passed to one that needs a float defaults to an
+        // integer. When a call needs that, the bodies are checked again with the requirements
+        // known.
+        let provided = needing_floats(&interface);
+        let (mut pass_diags, pass_checked) = check_bodies(module, &file_imports, &mut interface, interfaces);
+        checked = pass_checked;
+        let learned: HashSet<Callable> = needing_floats(&interface).difference(&provided).cloned().collect();
+        if checked.iter().flat_map(|(_, typed)| &typed.instantiations).any(|instance| learned.contains(&instance.callee)) {
+            (pass_diags, checked) = check_bodies(module, &file_imports, &mut interface, interfaces);
         }
-        let files: Vec<_> = module.files.iter().map(|file| (file.name.as_str(), file.source.as_str())).collect();
-        let typed: Vec<_> = checked.iter().map(|(_, typed)| typed).collect();
-        diags.extend(typecheck::settle_requirements(&files, &typed, &mut interface, interfaces.values()));
+        diags.extend(pass_diags);
     }
     (diags, interface, checked)
+}
+
+/// Type-check and semantically analyze the bodies of `module`'s files, and settle the
+/// requirements of its generic declarations into `interface`.
+fn check_bodies(
+    module: &ParsedModule,
+    file_imports: &[Imports],
+    interface: &mut Globals,
+    interfaces: &HashMap<ModulePath, Globals>,
+) -> (Vec<Diagnostic>, Vec<(Globals, typecheck::Typed)>) {
+    let mut diags = Vec::new();
+    let mut checked = Vec::new();
+    // Bodies are checked per file against the module's declarations plus that
+    // file's imports, so type and semantic diagnostics carry their file too.
+    for (file, imports) in module.files.iter().zip(file_imports) {
+        let globals = imports.overlay(interface);
+        let mut typed = typecheck::check(&file.decls, &globals, &imports.modules);
+        let type_diags = std::mem::take(&mut typed.diags);
+        if type_diags.is_empty() {
+            diags.extend(semantic::analyze(&file.decls, &globals).into_iter().map(|d| d.in_file(&file.name)));
+        } else {
+            diags.extend(type_diags.into_iter().map(|d| d.in_file(&file.name)));
+        }
+        checked.push((globals, typed));
+    }
+    let files: Vec<_> = module.files.iter().map(|file| (file.name.as_str(), file.source.as_str())).collect();
+    let typed: Vec<_> = checked.iter().map(|(_, typed)| typed).collect();
+    diags.extend(typecheck::settle_requirements(&files, &typed, interface, interfaces.values()));
+    (diags, checked)
+}
+
+/// The declarations of `interface` that require a float of a type parameter.
+fn needing_floats(interface: &Globals) -> HashSet<Callable> {
+    (interface.funcs.values())
+        .chain(interface.methods.values().flat_map(|methods| methods.values()))
+        .filter(|sig| sig.requirements.iter().any(|r| r.kind == PredicateKind::Float))
+        .map(|sig| sig.item.clone())
+        .collect()
 }
 
 /// The interface other modules see of a module whose declarations resolved into

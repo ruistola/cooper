@@ -131,3 +131,10 @@ fn the_float_functions_of_std_math_take_floats_and_make_integer_literals_floats(
     ok("use { std.math }\nfunc f() {\n  a := math.sqrt(4)\n  b := math.sqrt(f32(2))\n}");
     err("use { std.math }\nfunc f() {\n  a := math.sqrt(i64(4))\n}", "i64 is not a float type");
 }
+
+#[test]
+fn an_integer_literal_becomes_a_float_for_a_generic_of_the_same_module_that_needs_one() {
+    let half = "use { std.math }\nfunc half T (x: T): T {\n  return math.sqrt(x) / 2\n}\n";
+    ok(&format!("{half}func f(): f32 {{\n  return half(9)\n}}"));
+    err(&format!("{half}func f(): i32 {{\n  let n: i32 = 9\n  return half(n)\n}}"), "i32 is not a float type");
+}

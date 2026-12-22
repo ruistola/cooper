@@ -41,6 +41,17 @@ stack grown by copying. This keeps pointers into stacks stable and C calls cheap
 per thread. The other end of the reservation holds the thread's local stack ([Storage](./memory.md#storage)), with a
 guard page between them.
 
+## Panics
+
+A runtime error (overflow, an out-of-range index, stack overflow, …) is a panic. It prints
+`panic: <error> at <file>:<line>:<column>` to stderr and ends the whole process with status 101, whichever thread
+panicked.
+
+* No program code runs on the way out: not `defer`, not a hook. Threads share memory, so code run after a panic
+  could see data the panicking code left half-updated, or wait forever on a lock it held.
+* A program must cope with cleanup that did not happen, such as a lock file left behind, as it must after being
+  killed. Whatever started the process sees the status and stderr, as `cooper test` does with each test.
+
 ## Environment variables
 
 | Variable | Effect |

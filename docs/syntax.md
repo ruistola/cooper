@@ -120,7 +120,8 @@ let (a, b): (i32, string) = row
 * Bindings are mutable; there is no `mut`.
 * A later `let` in a block may shadow an earlier name, and may use it.
 * A module-level variable is `let name: Type = value`; the type is required. Initializers run before `main`,
-  dependencies first, so declaration order does not matter; a cycle between initializers is an error.
+  dependencies first, so declaration order does not matter; a cycle between initializers is an error. A module's
+  `init` runs after them ([Initialization](./modules-and-projects.md#initialization)).
 
 ## Constants
 

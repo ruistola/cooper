@@ -268,7 +268,8 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
 * An enum without payloads converts to an integer, `i32(Color.Red)`, and back, `Color(n)`, which is a `Maybe Color`
   ([Enumerations](./sum-types.md#enumerations)).
 * A module-level variable is `let name: Type = value`, with the type required. Initializers run
-  before `main`, dependencies first ([Bindings](./syntax.md#bindings)).
+  before `main`, dependencies first ([Bindings](./syntax.md#bindings)), followed by the module's `func init()`, if
+  it has one ([Initialization](./modules-and-projects.md#initialization)).
 * `const BUF_SIZE: i64 = 4 * 1024` is a typed value computed at compile time, at module level or
   in a body ([Constants](./syntax.md#constants)).
 * `value is pattern` is a `bool`. Its bindings are in scope only where the test held: the `then`

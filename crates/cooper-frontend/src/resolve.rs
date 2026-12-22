@@ -89,6 +89,10 @@ pub struct Requirement {
     pub origin: String,
 }
 
+/// The name of a module's initialization function, which runs once, after the module's
+/// variables are initialized and before any module depending on it is initialized.
+pub const MODULE_INIT: &str = "init";
+
 /// A declaration as other modules reach it: a module-level item by its name, or a method by
 /// the type it is declared on and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -887,6 +891,11 @@ fn resolve_func_decl(globals: &mut Globals, diags: &mut Vec<Diagnostic>, func: &
     };
 
     let Some(receiver) = &func.receiver else {
+        let malformed_init = !(func.params.is_empty() && func.type_params.is_empty() && func.return_type.is_none());
+        if func.name == MODULE_INIT && malformed_init {
+            diags.push(Diagnostic::error(func.name_span, "a module's `init` takes no parameters and returns nothing"));
+            return;
+        }
         if globals.funcs.contains_key(&func.name)
             || globals.vars.contains_key(&func.name)
             || globals.consts.contains_key(&func.name)

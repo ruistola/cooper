@@ -1,0 +1,24 @@
+# exit: 0
+# stdout: init: 3 names, 13 chars
+# stdout: main: ada 3, grace 5, linus 5
+# A module's `init` runs once, after the module's variables are initialized and before `main`,
+# and prepares several variables together.
+use {
+    std.io,
+}
+
+let names: string[] = ["ada", "grace", "linus"]
+let lengths: i64[]
+let total: i64 = 0
+
+func init() {
+    for name in names do {
+        lengths.push(name.length())
+        total += name.length()
+    }
+    io.println("init: {names.length()} names, {total} chars")
+}
+
+func main() {
+    io.println("main: {names[0]} {lengths[0]}, {names[1]} {lengths[1]}, {names[2]} {lengths[2]}")
+}

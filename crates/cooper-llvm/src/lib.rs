@@ -308,8 +308,8 @@ impl Module<'_> {
     }
 }
 
-/// The `cooper_main` export the runtime calls: the module-level variable initializers,
-/// then the program's `main`, with a unit result turned into exit status 0. A program
+/// The `cooper_main` export the runtime calls: the module initializers (variables, then
+/// `init`), then the program's `main`, with a unit result turned into exit status 0. A program
 /// passing callbacks to C tells the runtime first, since C may call them from a
 /// thread of its own.
 fn entry(

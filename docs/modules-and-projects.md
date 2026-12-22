@@ -44,6 +44,30 @@ func main() {
 Path resolution: `std.…` is the standard library (Cooper source in `crates/cooper-frontend/std/`, compiled with the
 programs that use it); otherwise a module of this project under the module root.
 
+## Initialization
+
+A module is initialized once, before `main`: its variables' initializers run, then its `init`, if it declares one.
+
+```
+# store/store.coop
+use { db }
+
+let conn: db.Conn
+let ready: bool
+
+func init() {
+  conn = db.open("store")
+  ready = conn.ping()
+}
+```
+
+* `init` is a module-level `func init()`, with no parameters or result, in any one file of the module.
+* A module initializes after every module it depends on, so its `init` can use them. Only the modules the program's
+  `main`, or a test program's tests, depend on (directly or not) are initialized.
+* `init` cannot be called or referenced. A failure in it is a panic, which ends the program.
+* To set a module up again in a test, put the work in a function that `init` calls, and expose that through a
+  `#testAccess` file ([Tests](#tests)).
+
 ## Visibility
 
 Everything a module declares is public, except the declarations of a file marked `#private`:

@@ -46,6 +46,7 @@ use cooper_frontend::resolve::{
 use cooper_frontend::typecheck::{
     decode_escapes, decode_number_literal, decode_string_literal, is_binder, ItemRef, LiteralValue, LocalRef, Typed, VarRef,
 };
+use cooper_frontend::project::ModulePath;
 use cooper_frontend::{stdlib, CheckedProject};
 use cooper_frontend::types::{integer_range, is_integer_name, is_numeric_name, Type, TypeDefs, INDEX_INT};
 
@@ -195,17 +196,32 @@ pub fn lower_program_for(project: &CheckedProject, entry: &Entry) -> Result<Prog
             }
         }
     }
-    let initializers = init::order(&variables, &functions)?;
-    // The program is what its entry and the module initializers reach.
     let tests = match entry {
         Entry::Main => Vec::new(),
         Entry::Tests(tests) => tests.clone(),
     };
+    // The modules initialized are those the entry's modules depend on.
+    let entry_modules = match entry {
+        Entry::Main => vec![ModulePath::parse("main")],
+        Entry::Tests(tests) => tests.iter().filter_map(|test| match test {
+            Callable::Func { module, .. } => Some(ModulePath::parse(module)),
+            _ => None,
+        }).collect(),
+    };
+    let reached = project.reachable(entry_modules);
+    let mut modules: Vec<String> = Vec::new();
+    for file in project.files.iter().filter(|f| reached.contains(&f.module)) {
+        if !modules.contains(&file.module.to_string()) {
+            modules.push(file.module.to_string());
+        }
+    }
+    let initializers = init::order(&modules, &variables, &functions)?;
+    // The program is what its entry and the module initializers reach.
     let roots: Vec<Callable> = functions
         .iter()
         .map(|f| &f.item)
         .filter(|item| {
-            matches!(item, Callable::Initializer { .. })
+            initializers.contains(item)
                 || tests.contains(item)
                 || (*entry == Entry::Main
                     && matches!(item, Callable::Func { module, name } if module == "main" && name == "main"))

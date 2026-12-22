@@ -200,6 +200,10 @@ impl<'g> TypeChecker<'g> {
         label: &str,
         receiver: Option<&Type>,
     ) -> Option<Type> {
+        if matches!(&sig.item, Callable::Func { name, .. } if name == crate::resolve::MODULE_INIT) {
+            self.err(span, "a module's `init` runs once before `main` and cannot be called or referenced");
+            return None;
+        }
         let type_args: Vec<_> = sig.type_params.iter()
             .map(|param| (param.clone(), self.infer.fresh(InferKind::General)))
             .collect();

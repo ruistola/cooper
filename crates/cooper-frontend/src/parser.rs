@@ -502,7 +502,9 @@ impl Parser {
                     self.error(span, "`#noalloc` goes before a module-level function or method");
                 }
                 ("#test", StmtKind::FuncDecl(func)) if top_level && func.receiver.is_none() => {
-                    if func.params.is_empty() && func.return_type.is_none() && func.type_params.is_empty() {
+                    if func.name == crate::resolve::MODULE_INIT {
+                        self.error(func.name_span, "a module's `init` runs before the tests and cannot be one");
+                    } else if func.params.is_empty() && func.return_type.is_none() && func.type_params.is_empty() {
                         self.contracts.tests.push(func.span);
                     } else {
                         self.error(func.name_span, "a test takes no parameters, has no type parameters, and returns nothing");

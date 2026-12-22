@@ -1,42 +1,41 @@
-//! Initialization order of module-level variables.
+//! Initialization order of modules: their module-level variables, then their `init`.
 //!
-//! Modules initialize depth first: a module's variables run after those of every module
-//! it depends on, which is the order the checked project lists them in. Within a module
-//! the order follows Go's: repeatedly take the earliest declared variable that does not
-//! depend on a variable still uninitialized. A variable depends on every module-level
-//! variable its initializer mentions, directly or through the functions it references,
-//! so declaration order never matters where a dependency exists. A variable that
-//! depends on itself has no valid order and is reported.
+//! Modules initialize depth first: a module's variables and its `init` run after those of
+//! every module it depends on, which is the order the checked project lists them in. Within
+//! a module the variables' order follows Go's: repeatedly take the earliest declared variable
+//! that does not depend on a variable still uninitialized. A variable depends on every
+//! module-level variable its initializer mentions, directly or through the functions it
+//! references, so declaration order never matters where a dependency exists. A variable that
+//! depends on itself has no valid order and is reported. The module's `init` runs last, so it
+//! sees all of the module's variables initialized.
 
 use std::collections::{HashMap, HashSet};
 
-use cooper_frontend::resolve::Callable;
+use cooper_frontend::resolve::{Callable, MODULE_INIT};
 
 use crate::mono::dependencies;
 use crate::{Function, IrExprKind, IrStmt, IrStmtKind, LowerError, ProgramError, Variable};
 
-/// The initializer functions of `variables` in the order they run. `variables` lists
-/// the program's variables module by module, in dependency order; `functions` holds
-/// every function the program declares, templates included.
-pub(crate) fn order(variables: &[Variable], functions: &[Function]) -> Result<Vec<Callable>, ProgramError> {
+/// The functions that initialize `modules`, in the order they run. `modules` lists the modules
+/// to initialize in dependency order; `variables` holds the program's variables, and
+/// `functions` every function the program declares, templates included.
+pub(crate) fn order(modules: &[String], variables: &[Variable], functions: &[Function]) -> Result<Vec<Callable>, ProgramError> {
     let bodies: HashMap<&Callable, &Function> = functions.iter().map(|f| (&f.item, f)).collect();
     let mut order = Vec::new();
-    let mut start = 0;
-    while start < variables.len() {
-        let module = &variables[start].global.module;
-        let end = variables[start..]
-            .iter()
-            .position(|v| &v.global.module != module)
-            .map_or(variables.len(), |len| start + len);
-        order.extend(module_order(&variables[start..end], &bodies)?);
-        start = end;
+    for module in modules {
+        let own: Vec<&Variable> = variables.iter().filter(|v| &v.global.module == module).collect();
+        order.extend(module_order(&own, &bodies)?);
+        let init = Callable::Func { module: module.clone(), name: MODULE_INIT.to_string() };
+        if bodies.contains_key(&init) {
+            order.push(init);
+        }
     }
     Ok(order)
 }
 
 /// The initializers of one module's `variables` in their run order.
 fn module_order(
-    variables: &[Variable],
+    variables: &[&Variable],
     bodies: &HashMap<&Callable, &Function>,
 ) -> Result<Vec<Callable>, ProgramError> {
     let mut pending: Vec<(&Variable, Callable, HashSet<String>)> = Vec::new();

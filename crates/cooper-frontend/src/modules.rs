@@ -65,6 +65,24 @@ pub struct CheckedProject {
     pub files: Vec<CheckedFile>,
     pub defs: TypeDefs,
     pub warnings: Vec<Diagnostic>,
+    /// The modules each module depends on: those its files `use`, and the home modules of
+    /// the built-in types' methods.
+    dependencies: HashMap<ModulePath, Vec<ModulePath>>,
+}
+
+impl CheckedProject {
+    /// The modules of `roots`, and those they depend on, directly or not.
+    pub fn reachable(&self, roots: impl IntoIterator<Item = ModulePath>) -> HashSet<ModulePath> {
+        let mut reached = HashSet::new();
+        let mut work: Vec<ModulePath> = roots.into_iter().collect();
+        while let Some(module) = work.pop() {
+            if let Some(dependencies) = self.dependencies.get(&module) {
+                work.extend(dependencies.iter().filter(|d| !reached.contains(*d)).cloned());
+            }
+            reached.insert(module);
+        }
+        reached
+    }
 }
 
 /// Which code an analysis sees. Test code, the `#testOnly` files and the `#test` functions,
@@ -172,9 +190,13 @@ fn analyze_parsed(mut parsed: Vec<ParsedModule>, test_modules: &HashSet<ModulePa
         Ok(order) => order,
         Err(cycle_diags) => {
             diags.extend(cycle_diags);
-            return (diags, CheckedProject { files: Vec::new(), defs: TypeDefs::default(), warnings: Vec::new() });
+            let empty = CheckedProject { files: Vec::new(), defs: TypeDefs::default(), warnings: Vec::new(), dependencies: HashMap::new() };
+            return (diags, empty);
         }
     };
+    let dependencies = (parsed.iter().zip(&edges))
+        .map(|(module, edges)| (module.path.clone(), edges.keys().map(|&j| parsed[j].path.clone()).collect()))
+        .collect();
 
     // Type definitions accumulate project-wide: a dependency's interface may expose
     // a type whose members name types the dependent never imports, so every module
@@ -219,7 +241,7 @@ fn analyze_parsed(mut parsed: Vec<ParsedModule>, test_modules: &HashSet<ModulePa
                 .collect::<Vec<_>>()
         })
         .collect();
-    (diags, CheckedProject { files, defs, warnings: Vec::new() })
+    (diags, CheckedProject { files, defs, warnings: Vec::new(), dependencies })
 }
 
 /// A module whose files have been parsed. Top-level declarations unite across files

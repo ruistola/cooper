@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{ArrayLength, FuncDecl, Stmt, StmtKind, TypeExpr, TypeExprKind, TypedIdent, VariantDef};
+use crate::ast::{Expr, ExprKind, FuncDecl, Stmt, StmtKind, TypeExpr, TypeExprKind, TypedIdent, VariantDef};
 use crate::diag::{Diagnostic, Span};
 use crate::types::{is_primitive_name, StructDef, Type, TypeDefs, TypeId, EnumDef};
 
@@ -280,14 +280,12 @@ pub fn resolve_aliases(globals: &mut Globals, decls: &[Stmt], diags: &mut Vec<Di
     }
 }
 
-/// The names a type expression mentions, the constants of its array lengths included.
+/// The names a type expression mentions, those in its array lengths included.
 pub(crate) fn named_in(ty: &TypeExpr, out: &mut Vec<String>) {
     match &ty.kind {
         TypeExprKind::Named(name) => out.push(name.clone()),
         TypeExprKind::StaticArray(elem, length) => {
-            if let ArrayLength::Const(name) = length {
-                out.push(name.clone());
-            }
+            named_in_expr(length, out);
             named_in(elem, out);
         }
         TypeExprKind::Array(elem)
@@ -303,6 +301,26 @@ pub(crate) fn named_in(ty: &TypeExpr, out: &mut Vec<String>) {
         }
         TypeExprKind::Tuple(elems) => elems.iter().for_each(|e| named_in(e, out)),
         TypeExprKind::Unit => {}
+    }
+}
+
+/// The names a constant expression mentions.
+fn named_in_expr(expr: &Expr, out: &mut Vec<String>) {
+    match &expr.kind {
+        ExprKind::Ident(name) => out.push(name.clone()),
+        ExprKind::Group(inner) | ExprKind::Unary { operand: inner, .. } | ExprKind::Field { target: inner, .. } => {
+            named_in_expr(inner, out)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            named_in_expr(lhs, out);
+            named_in_expr(rhs, out);
+        }
+        ExprKind::Chain { operands, .. } | ExprKind::Array(operands) => operands.iter().for_each(|e| named_in_expr(e, out)),
+        ExprKind::Call { callee, args } => {
+            named_in_expr(callee, out);
+            args.iter().for_each(|e| named_in_expr(e, out));
+        }
+        _ => {}
     }
 }
 
@@ -496,10 +514,7 @@ pub fn resolve_type(
         )?))),
         TypeExprKind::StaticArray(elem, len) => {
             let elem = resolve_type(elem, type_params, globals, diags)?;
-            let len = match len {
-                ArrayLength::Literal(len) => *len,
-                ArrayLength::Const(name) => crate::consts::array_length(name, type_expr.span, globals, diags)?,
-            };
+            let len = crate::consts::array_length(len, globals, diags)?;
             Some(Type::StaticArray(Box::new(elem), len))
         }
         TypeExprKind::Pointer(elem) => Some(Type::Pointer(Box::new(resolve_type(

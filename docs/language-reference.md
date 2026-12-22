@@ -169,7 +169,7 @@ receiver   ::= "(" ident ":" type ")"
 param      ::= ident ":" type
 
 type       ::= typeAtom typeAtom*                     # juxtaposition: `Map string i32`
-typeAtom   ::= (typeName | "(" type* ")" | funcType) ("[" "]" | "^")*
+typeAtom   ::= (typeName | "(" type* ")" | funcType) ("[" expr? "]" | "^")*   # `T[N]`: N a constant expression
 funcType   ::= "func" "(" type* ")" (":" type)?       # `()` is unit; `(A, B)` a tuple
 
 block      ::= "{" stmt* "}"
@@ -244,7 +244,7 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
 ## Types
 
 * Primitives: `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`, `bool`, `char` (a Unicode scalar value), `string`. Unit is `()`.
-* Composites: tuple `(A, B)`, array `T[]`, static array `T[3]` or `T[Size]` with a constant (a
+* Composites: tuple `(A, B)`, array `T[]`, static array `T[3]` or `T[SIZE * 2]` with a constant expression (a
   copied value; `a[..]` slices it to a `T[]`), pointer `T^`, function `func(A, B): R`.
 * Declared types are nominal: `struct` and `enum`, optionally generic (`Box T`, `Result T E`).
 * There is no implicit numeric conversion. Arithmetic needs both operands to share one type,

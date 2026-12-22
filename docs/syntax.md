@@ -118,13 +118,14 @@ let (a, b): (i32, string) = row
 const PAGE_SIZE: i64 = 4096
 const BUF_SIZE: i64 = 4 * PAGE_SIZE
 const GREETING: string = "hello, " + "world"
+const PRIMES: i32[4] = [2, 3, 5, 7]
 ```
 
-* Computed at compile time from literals, operators, numeric conversions, and other constants (`sizes.PAGE_SIZE`
-  too). No function calls. Overflow or division by zero is a compile error.
-* A number, `bool`, `char`, or `string`. Not assignable, not addressable.
-* An integer constant may give a static array's length (`u8[BUF_SIZE]`); an integer, char, or `bool` constant may
-  be a pattern.
+* Computed at compile time from literals, operators, numeric conversions, other constants (`sizes.PAGE_SIZE`
+  too), and a static array constant's `length()`. No other calls. Overflow or division by zero is a compile error.
+* A number, `bool`, `char`, `string`, or a static array of these. Not assignable, not addressable; each use is a copy.
+* A static array's length is a constant expression (`u8[BUF_SIZE]`, `i32[PRIMES.length() - 1]`); an integer, char,
+  or `bool` constant may be a pattern.
 * Declared at module level, or in a body, where it is scoped like a variable.
 
 ## Type aliases

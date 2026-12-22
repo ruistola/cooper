@@ -5,15 +5,16 @@
 //! type, with the operator rules of run-time code, except that what would stop the program
 //! at run time (overflow, division by zero, an out-of-range shift count) is a compile error.
 //! A module's constants are evaluated before its type declarations are resolved, so a
-//! constant can give a static array's length.
+//! constant can give a static array's length. A static array constant is a value like the
+//! others: each use is a copy of it.
 
 use std::collections::HashMap;
 
-use crate::ast::{BinaryOp, Expr, ExprKind, Stmt, StmtKind, UnaryOp};
-use crate::diag::{Diagnostic, Span};
+use crate::ast::{BinaryOp, Expr, ExprKind, Stmt, StmtKind, TypeExpr, TypeExprKind, UnaryOp};
+use crate::diag::Diagnostic;
 use crate::resolve::{self, Globals};
 use crate::typecheck::{decode_number_literal, decode_string_literal, LiteralValue};
-use crate::types::{integer_bits, is_float_name, is_integer_name, Type, DEFAULT_FLOAT, DEFAULT_INT, SIGNED_INTS};
+use crate::types::{integer_bits, is_float_name, is_integer_name, Type, DEFAULT_FLOAT, DEFAULT_INT, INDEX_INT, SIGNED_INTS};
 
 /// A constant's value. A char is an `Int` of its code point.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +23,7 @@ pub enum ConstValue {
     Float(f64),
     Bool(bool),
     Str(String),
+    Array(Vec<ConstValue>),
 }
 
 impl ConstValue {
@@ -31,6 +33,7 @@ impl ConstValue {
             Type::Primitive(name) if is_float_name(name) => ConstValue::Float(0.0),
             Type::Primitive(name) if name == "bool" => ConstValue::Bool(false),
             Type::Primitive(name) if name == "string" => ConstValue::Str(String::new()),
+            Type::StaticArray(elem, len) => ConstValue::Array(vec![ConstValue::zero(elem); *len as usize]),
             _ => ConstValue::Int(0),
         }
     }
@@ -43,16 +46,15 @@ pub struct Constant {
     pub value: ConstValue,
 }
 
-/// The length a static array type `T[name]` gives with the constant `name`.
-pub(crate) fn array_length(name: &str, span: Span, globals: &Globals, diags: &mut Vec<Diagnostic>) -> Option<u64> {
-    let Some(constant) = globals.consts.get(name) else {
-        diags.push(Diagnostic::error(span, format!("undefined constant {name}")));
-        return None;
-    };
-    match constant.value {
-        ConstValue::Int(n) if is_integer(&constant.ty) && n >= 0 => u64::try_from(n).ok(),
-        _ => {
-            diags.push(Diagnostic::error(span, format!("an array length is a non-negative integer, but {name} is {}", constant.ty)));
+/// The length a static array type `T[length]` gives, `length` being a constant expression.
+pub(crate) fn array_length(length: &Expr, globals: &Globals, diags: &mut Vec<Diagnostic>) -> Option<u64> {
+    let (modules, locals) = (HashMap::new(), HashMap::new());
+    let files = [(globals, &modules)];
+    let mut evaluator = Evaluator::new(&files, &locals);
+    match evaluator.length(0, length) {
+        Ok(len) => Some(len),
+        Err((_, diag)) => {
+            diags.push(diag);
             None
         }
     }
@@ -67,7 +69,7 @@ pub(crate) fn evaluate(
     files: &[(&Globals, &HashMap<String, Globals>)],
 ) -> (HashMap<String, Constant>, Vec<(usize, Diagnostic)>) {
     let locals = HashMap::new();
-    let mut evaluator = Evaluator { decls: HashMap::new(), files, locals: &locals, done: HashMap::new(), active: Vec::new() };
+    let mut evaluator = Evaluator::new(files, &locals);
     let mut errors = Vec::new();
     for &(file, stmt) in decls {
         let StmtKind::ConstDecl { name, name_span, .. } = &stmt.kind else { continue };
@@ -112,7 +114,7 @@ pub(crate) fn evaluate_local(
         return Err(Diagnostic::error(*name_span, message));
     }
     let files = [(globals, modules)];
-    let mut evaluator = Evaluator { decls: HashMap::new(), files: &files, locals, done: HashMap::new(), active: Vec::new() };
+    let mut evaluator = Evaluator::new(&files, locals);
     evaluator.initializer(0, ty, value).map_err(|(_, diag)| diag)
 }
 
@@ -138,6 +140,10 @@ struct Evaluator<'a> {
 }
 
 impl<'a> Evaluator<'a> {
+    fn new(files: &'a [(&'a Globals, &'a HashMap<String, Globals>)], locals: &'a HashMap<String, Constant>) -> Self {
+        Evaluator { decls: HashMap::new(), files, locals, done: HashMap::new(), active: Vec::new() }
+    }
+
     /// The module's constant `name`, evaluated on first use.
     fn constant(&mut self, name: &'a str) -> Eval<Option<Constant>> {
         if let Some(done) = self.done.get(name) {
@@ -159,13 +165,10 @@ impl<'a> Evaluator<'a> {
         result.map(Some)
     }
 
-    fn initializer(&mut self, file: usize, ty: &crate::ast::TypeExpr, value: &Expr) -> Eval<Constant> {
-        let mut diags = Vec::new();
-        let Some(declared) = resolve::resolve_type(ty, &Default::default(), self.files[file].0, &mut diags) else {
-            return Err((file, diags.remove(0)));
-        };
-        if !matches!(&declared, Type::Primitive(_)) {
-            let message = format!("a constant is a number, bool, char, or string, not {declared}");
+    fn initializer(&mut self, file: usize, ty: &TypeExpr, value: &Expr) -> Eval<Constant> {
+        let declared = self.declared_type(file, ty)?;
+        if !is_constant_type(&declared) {
+            let message = format!("a constant is a number, bool, char, string, or a static array of these, not {declared}");
             return Err((file, Diagnostic::error(ty.span, message)));
         }
         let (found, value) = self.eval(file, value, Some(&declared))?;
@@ -174,6 +177,31 @@ impl<'a> Evaluator<'a> {
             return Err((file, Diagnostic::error(ty.span, message)));
         }
         Ok(Constant { ty: declared, value })
+    }
+
+    /// A constant's declared type. Its array lengths are evaluated here rather than by
+    /// [`resolve::resolve_type`], since they may name constants not yet evaluated.
+    fn declared_type(&mut self, file: usize, ty: &TypeExpr) -> Eval<Type> {
+        if let TypeExprKind::StaticArray(elem, length) = &ty.kind {
+            let elem = self.declared_type(file, elem)?;
+            return Ok(Type::StaticArray(Box::new(elem), self.length(file, length)?));
+        }
+        let mut diags = Vec::new();
+        match resolve::resolve_type(ty, &Default::default(), self.files[file].0, &mut diags) {
+            Some(ty) => Ok(ty),
+            None => Err((file, diags.remove(0))),
+        }
+    }
+
+    fn length(&mut self, file: usize, length: &Expr) -> Eval<u64> {
+        let (ty, value) = self.eval(file, length, Some(&primitive(INDEX_INT)))?;
+        match value {
+            ConstValue::Int(n) if is_integer(&ty) && n >= 0 => Ok(n as u64),
+            _ => {
+                let message = format!("an array length is a non-negative integer, not {ty}");
+                Err((file, Diagnostic::error(length.span, message)))
+            }
+        }
     }
 
     fn eval(&mut self, file: usize, expr: &Expr, want: Option<&Type>) -> Eval<(Type, ConstValue)> {
@@ -193,8 +221,30 @@ impl<'a> Evaluator<'a> {
             },
             ExprKind::Ident(_) | ExprKind::Field { .. } => match self.reference(file, expr)? {
                 Some(constant) => Ok((constant.ty, constant.value)),
-                None => err("a constant's initializer uses only literals, operators, conversions, and other constants".to_string()),
+                None => match &expr.kind {
+                    ExprKind::Ident(name) if name.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                        err(format!("undefined constant {name}"))
+                    }
+                    _ => err(NOT_CONSTANT.to_string()),
+                },
             },
+            ExprKind::Array(elems) => {
+                let Some(ty @ Type::StaticArray(elem, len)) = want else {
+                    return err("an array in a constant is a static array of the declared type".to_string());
+                };
+                if elems.len() as u64 != *len {
+                    return err(format!("{ty} needs {len} elements, not {}", elems.len()));
+                }
+                let mut values = Vec::new();
+                for e in elems {
+                    let (found, value) = self.eval(file, e, Some(elem))?;
+                    if !found.equals(elem) {
+                        return Err((file, Diagnostic::error(e.span, format!("expected {elem}, found {found}"))));
+                    }
+                    values.push(value);
+                }
+                Ok((ty.clone(), ConstValue::Array(values)))
+            }
             ExprKind::Unary { op, operand } => {
                 let (ty, value) = self.eval(file, operand, want)?;
                 unary(*op, &ty, value).map(|v| (ty, v)).or_else(err)
@@ -210,13 +260,17 @@ impl<'a> Evaluator<'a> {
                 Ok((primitive("bool"), ConstValue::Bool(true)))
             }
             ExprKind::Call { callee, args } => match (&callee.kind, args.as_slice()) {
+                (ExprKind::Field { target, name, .. }, []) if name == "length" => match self.eval(file, target, None)? {
+                    (_, ConstValue::Array(values)) => Ok((primitive(INDEX_INT), ConstValue::Int(values.len() as i128))),
+                    (ty, _) => err(format!("a constant {ty} has no length()")),
+                },
                 (ExprKind::Ident(target), [arg]) if is_integer_name(target) || is_float_name(target) => {
                     let (from, value) = self.eval(file, arg, None)?;
                     convert(&from, value, target).map(|v| (primitive(target), v)).or_else(err)
                 }
-                _ => err("a constant's initializer cannot call a function".to_string()),
+                _ => err("a constant expression cannot call a function".to_string()),
             },
-            _ => err("a constant's initializer uses only literals, operators, conversions, and other constants".to_string()),
+            _ => err(NOT_CONSTANT.to_string()),
         }
     }
 
@@ -288,6 +342,17 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+const NOT_CONSTANT: &str = "a constant expression uses only literals, operators, conversions, and other constants";
+
+/// Whether a constant can have the type `ty`.
+fn is_constant_type(ty: &Type) -> bool {
+    match ty {
+        Type::Primitive(_) => true,
+        Type::StaticArray(elem, _) => is_constant_type(elem),
+        _ => false,
+    }
+}
+
 fn lift<T>(result: Eval<T>) -> Result<T, String> {
     result.map_err(|(_, diag)| diag.message)
 }
@@ -355,7 +420,7 @@ fn literal(text: &str, negative: bool, want: Option<&Type>) -> Result<(Type, Con
 }
 
 fn unary(op: UnaryOp, ty: &Type, value: ConstValue) -> Result<ConstValue, String> {
-    let Type::Primitive(name) = ty else { unreachable!("constants are primitives") };
+    let Type::Primitive(name) = ty else { return Err(format!("operator {} does not apply to {ty}", op.symbol())) };
     match (op, value) {
         (UnaryOp::Pos, value @ (ConstValue::Int(_) | ConstValue::Float(_))) if name != "char" => Ok(value),
         (UnaryOp::Neg, ConstValue::Int(v)) if is_integer_name(name) => checked(v.checked_neg(), name),
@@ -374,7 +439,7 @@ fn wrapped(v: i128, name: &str) -> ConstValue {
 }
 
 fn arithmetic(op: BinaryOp, ty: &Type, a: ConstValue, b: ConstValue) -> Result<ConstValue, String> {
-    let Type::Primitive(name) = ty else { unreachable!("constants are primitives") };
+    let Type::Primitive(name) = ty else { return Err(format!("operator {} does not apply to {ty}", op.symbol())) };
     let invalid = || Err(format!("operator {} does not apply to {ty}", op.symbol()));
     match (a, b) {
         (ConstValue::Int(a), ConstValue::Int(b)) if is_integer_name(name) => match op {
@@ -428,6 +493,7 @@ fn compare(op: BinaryOp, ty: &Type, a: &ConstValue, b: &ConstValue) -> Result<bo
     let ordering = match (a, b) {
         (ConstValue::Int(a), ConstValue::Int(b)) => a.partial_cmp(b),
         (ConstValue::Float(a), ConstValue::Float(b)) => a.partial_cmp(b),
+        (ConstValue::Array(_), _) => return Err(format!("operator {} does not apply to {ty}", op.symbol())),
         (ConstValue::Bool(_), ConstValue::Bool(_)) | (ConstValue::Str(_), ConstValue::Str(_)) => {
             return match op {
                 BinaryOp::Eq => Ok(a == b),

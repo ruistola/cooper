@@ -119,8 +119,8 @@ pub enum TypeExprKind {
     /// `...T`, a function's final parameter: it takes any number of `T` arguments, which
     /// the body receives as a `T[]`.
     Variadic(Box<TypeExpr>),
-    /// `T[N]`: a fixed-length array of `N` elements.
-    StaticArray(Box<TypeExpr>, ArrayLength),
+    /// `T[N]`: a fixed-length array of `N` elements, `N` a constant expression.
+    StaticArray(Box<TypeExpr>, Box<Expr>),
     /// Postfix `^` pointer, e.g. `T^`.
     Pointer(Box<TypeExpr>),
     Func {
@@ -135,13 +135,6 @@ pub enum TypeExprKind {
     },
     /// Anonymous product type `(A, B, ...)` with at least two elements.
     Tuple(Vec<TypeExpr>),
-}
-
-/// The length of a static array type as written: an integer literal or a constant's name.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ArrayLength {
-    Literal(u64),
-    Const(String),
 }
 
 /// A name paired with its declared type (struct member, parameter, or receiver).

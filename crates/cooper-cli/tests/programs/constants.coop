@@ -3,6 +3,7 @@
 # stdout: -128 127 18446744073709551615 44 -21 21
 # stdout: 0.5 1365.3333333333333 true x hello, world
 # stdout: 6 7 1 6 small big
+# stdout: 17 7 [2, 3, 5, 7] [["a", "b"], ["c", "d"]] 3
 
 use {
     std.io,
@@ -20,6 +21,8 @@ const RATIO: f64 = f64(BUF_SIZE) / 3
 const VERBOSE: bool = BUF_SIZE > 1000 and !false
 const LETTER: char = 'x'
 const GREETING: string = "hello, " + "world"
+const PRIMES: i32[4] = [2, 3, 5, 7]
+const NAMES: string[2][2] = [["a", "b"], ["c", "d"]]
 
 struct Buffer {
     bytes: u8[BUF_SIZE],
@@ -62,4 +65,9 @@ func main() {
     io.println("{MIN} {MAX} {BIG} {NARROW} {NEG} {-NEG}")
     io.println("{HALF} {RATIO} {VERBOSE} {LETTER} {GREETING}")
     io.println(locals())
+    total := 0
+    for p in PRIMES do total += p
+    i := 3
+    let firsts: i32[PRIMES.length() - 1]
+    io.println("{total} {PRIMES[i]} {PRIMES} {NAMES} {firsts.length()}")
 }

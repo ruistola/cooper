@@ -417,6 +417,19 @@ impl<'g> TypeChecker<'g> {
             return None;
         };
         self.check_index_value(index)?;
+        if matches!(recv, Type::StaticArray(..)) && !self.is_addressable(array) {
+            let mut root = array;
+            while let ExprKind::Index { array, .. } | ExprKind::Group(array) = &root.kind {
+                root = array;
+            }
+            match &root.kind {
+                ExprKind::Ident(name) | ExprKind::Field { name, .. } if self.constants.contains_key(&root.span) => {
+                    self.err(span, format!("cannot assign to constant {name}"))
+                }
+                _ => self.err(span, "cannot assign to an element of a static array that is not stored in a variable"),
+            }
+            return None;
+        }
         self.expected = Some(element.clone());
         let value_type = self.check_expr(value)?;
         self.check_assign_op(op, &element, &value_type, span);

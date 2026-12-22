@@ -32,7 +32,7 @@ xs.push(9)                     # grows xs; returns the element
 
 ### Static arrays
 
-`T[N]` has a fixed length (a literal or a [constant](./syntax.md#constants)) and is a value stored inline, copied on
+`T[N]` has a fixed length (a [constant expression](./syntax.md#constants)) and is a value stored inline, copied on
 assignment.
 
 ```

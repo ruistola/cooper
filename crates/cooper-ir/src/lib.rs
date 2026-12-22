@@ -248,6 +248,11 @@ fn constant(value: &ConstValue, ty: Type, span: Span) -> IrExpr {
         ConstValue::Float(v) => node(IrExprKind::Float(*v), ty),
         ConstValue::Bool(b) => node(IrExprKind::Bool(*b), ty),
         ConstValue::Str(text) => node(IrExprKind::Str(text.clone()), ty),
+        ConstValue::Array(values) => {
+            let Type::StaticArray(elem, _) = &ty else { unreachable!("an array constant has a static array type") };
+            let args = values.iter().map(|v| constant(v, (**elem).clone(), span)).collect();
+            node(IrExprKind::Intrinsic { op: Intrinsic::ArrayLiteral, args }, ty)
+        }
     }
 }
 

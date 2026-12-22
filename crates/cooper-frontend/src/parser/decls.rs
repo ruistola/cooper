@@ -70,25 +70,13 @@ impl Parser {
             kind = match self.peek().kind {
                 OpenBracket => {
                     self.expect(OpenBracket)?;
-                    if self.peek().kind == Number {
-                        let length = self.expect(Number)?;
-                        let Some(crate::typecheck::LiteralValue::Int(value)) =
-                            crate::typecheck::decode_number_literal(&length.text)
-                        else {
-                            return Err(self.error(length.span, "an array length is an integer literal or a constant"));
-                        };
-                        let Ok(value) = u64::try_from(value) else {
-                            return Err(self.error(length.span, "array length out of range"));
-                        };
-                        self.expect(CloseBracket)?;
-                        TypeExprKind::StaticArray(Box::new(ty), ArrayLength::Literal(value))
-                    } else if self.peek().kind == Identifier {
-                        let name = self.expect(Identifier)?.text;
-                        self.expect(CloseBracket)?;
-                        TypeExprKind::StaticArray(Box::new(ty), ArrayLength::Const(name))
-                    } else {
+                    if self.peek().kind == CloseBracket {
                         self.expect(CloseBracket)?;
                         TypeExprKind::Array(Box::new(ty))
+                    } else {
+                        let length = self.parse_expr(0)?;
+                        self.expect(CloseBracket)?;
+                        TypeExprKind::StaticArray(Box::new(ty), Box::new(length))
                     }
                 }
                 Chevron => {

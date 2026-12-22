@@ -61,6 +61,24 @@ fn a_constant_initializer_is_a_constant_expression() {
 }
 
 #[test]
+fn a_constant_type_may_be_an_alias() {
+    ok("const BYTES: Buffer = [1, 2, 3, 4]
+const COUNT: Count = BYTES.length()
+type Buffer = Byte[SIZE]
+type Byte = u8
+type Count = i64
+const SIZE: i64 = 4
+func main() {
+  const LOCAL: Byte = 7
+  let b: Buffer = BYTES
+  n := COUNT + 1
+}");
+    err("type A = B\ntype B = A\nconst X: A = 1", "type alias A refers to itself");
+    err("type Pair = (i32, i32)\nconst P: Pair = 1", "a constant is a number, bool, char, string, or a static array of these");
+    err("type Row = u8[LEN]\nconst LEN: i64 = R.length()\nconst R: Row = [1]", "is defined in terms of itself");
+}
+
+#[test]
 fn a_constant_is_a_named_value_not_storage() {
     err("const N: i32 = 1\nfunc main() {\n  N = 2\n}", "cannot assign to constant N");
     err("const N: i32 = 1\nfunc main() {\n  p := &N\n}", "cannot take the address");

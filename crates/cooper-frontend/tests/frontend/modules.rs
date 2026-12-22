@@ -379,11 +379,11 @@ fn the_standard_io_module_is_provided_by_the_compiler() {
 #[test]
 fn constants_are_used_across_modules_qualified() {
     project_ok(&[
-        ("sizes", "const PAGE: i64 = 4096\nconst PAGES: i64 = 4"),
+        ("sizes", "const PAGE: i64 = 4096\nconst PAGES: i64 = 4\ntype Size = i64"),
         (
             "main",
             "use {\n  sizes,\n}
-const TOTAL: i64 = sizes.PAGES * sizes.PAGE
+const TOTAL: sizes.Size = sizes.PAGES * sizes.PAGE
 struct Buffer {
   bytes: u8[TOTAL],
 }

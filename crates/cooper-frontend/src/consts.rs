@@ -5,8 +5,9 @@
 //! type, with the operator rules of run-time code, except that what would stop the program
 //! at run time (overflow, division by zero, an out-of-range shift count) is a compile error.
 //! A module's constants are evaluated before its type declarations are resolved, so a
-//! constant can give a static array's length. A static array constant is a value like the
-//! others: each use is a copy of it.
+//! constant can give a static array's length. The module's type aliases are not resolved
+//! yet either, so a constant's declared type expands them itself. A static array constant
+//! is a value like the others: each use is a copy of it.
 
 use std::collections::HashMap;
 
@@ -63,7 +64,8 @@ pub(crate) fn array_length(length: &Expr, globals: &Globals, diags: &mut Vec<Dia
 }
 
 /// Evaluate a module's constant declarations, and the values of its enumerations' variants.
-/// `decls` pairs each declaration with the index of its file, whose symbol table (the
+/// `decls` pairs each declaration (constants, enumerations, and the type aliases a constant's
+/// type may name) with the index of its file, whose symbol table (the
 /// module's declarations and the file's imports) and module bindings `files` holds. Returns
 /// the constants that evaluated, by name, the variant values of each enumeration, by name,
 /// and each error with the index of its file.
@@ -75,6 +77,11 @@ pub(crate) fn evaluate(
     let mut evaluator = Evaluator::new(files, &locals);
     let mut errors = Vec::new();
     for &(file, stmt) in decls {
+        // A redeclared alias is reported when aliases are resolved.
+        if let StmtKind::TypeAlias { name, ty, .. } = &stmt.kind {
+            evaluator.aliases.entry(name).or_insert((file, ty));
+            continue;
+        }
         let StmtKind::ConstDecl { name, name_span, .. } = &stmt.kind else { continue };
         let globals = files[file].0;
         let message = if evaluator.decls.contains_key(name.as_str()) || globals.type_name_taken(name) {
@@ -143,6 +150,10 @@ type Eval<T> = Result<T, (usize, Diagnostic)>;
 struct Evaluator<'a> {
     /// The module's constant declarations, by name, with the index of each one's file.
     decls: HashMap<&'a str, (usize, &'a Stmt)>,
+    /// The module's type aliases, by name, with the index of each one's file.
+    aliases: HashMap<&'a str, (usize, &'a TypeExpr)>,
+    /// The aliases being expanded, innermost last.
+    active_aliases: Vec<&'a str>,
     files: &'a [(&'a Globals, &'a HashMap<String, Globals>)],
     /// The local constants in scope, when evaluating one in a function body.
     locals: &'a HashMap<String, Constant>,
@@ -157,7 +168,16 @@ struct Evaluator<'a> {
 
 impl<'a> Evaluator<'a> {
     fn new(files: &'a [(&'a Globals, &'a HashMap<String, Globals>)], locals: &'a HashMap<String, Constant>) -> Self {
-        Evaluator { decls: HashMap::new(), files, locals, done: HashMap::new(), active: Vec::new(), enum_values: HashMap::new() }
+        Evaluator {
+            decls: HashMap::new(),
+            aliases: HashMap::new(),
+            active_aliases: Vec::new(),
+            files,
+            locals,
+            done: HashMap::new(),
+            active: Vec::new(),
+            enum_values: HashMap::new(),
+        }
     }
 
     /// The module's constant `name`, evaluated on first use.
@@ -195,12 +215,25 @@ impl<'a> Evaluator<'a> {
         Ok(Constant { ty: declared, value })
     }
 
-    /// A constant's declared type. Its array lengths are evaluated here rather than by
-    /// [`resolve::resolve_type`], since they may name constants not yet evaluated.
+    /// A constant's declared type. Its array lengths and the module's aliases are evaluated
+    /// here rather than by [`resolve::resolve_type`], since they may name constants not yet
+    /// evaluated.
     fn declared_type(&mut self, file: usize, ty: &TypeExpr) -> Eval<Type> {
         if let TypeExprKind::StaticArray(elem, length) = &ty.kind {
             let elem = self.declared_type(file, elem)?;
             return Ok(Type::StaticArray(Box::new(elem), self.length(file, length)?));
+        }
+        if let TypeExprKind::Named(name) = &ty.kind {
+            if let Some((&name, &(alias_file, aliased))) = self.aliases.get_key_value(name.as_str()) {
+                if self.active_aliases.contains(&name) {
+                    let message = format!("type alias {name} refers to itself, directly or through other aliases");
+                    return Err((file, Diagnostic::error(ty.span, message)));
+                }
+                self.active_aliases.push(name);
+                let result = self.declared_type(alias_file, aliased);
+                self.active_aliases.pop();
+                return result;
+            }
         }
         let mut diags = Vec::new();
         match resolve::resolve_type(ty, &Default::default(), self.files[file].0, &mut diags) {

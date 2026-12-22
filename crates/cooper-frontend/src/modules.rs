@@ -527,7 +527,9 @@ fn analyze_module(
     let overlays: Vec<_> = file_imports.iter().map(|imports| (imports.overlay(&interface), &imports.modules)).collect();
     let consts: Vec<_> = (module.files.iter().enumerate())
         .flat_map(|(i, file)| {
-            let constant = |d: &&Stmt| matches!(d.kind, StmtKind::ConstDecl { .. } | StmtKind::EnumDecl { .. });
+            let constant = |d: &&Stmt| {
+                matches!(d.kind, StmtKind::ConstDecl { .. } | StmtKind::EnumDecl { .. } | StmtKind::TypeAlias { .. })
+            };
             file.decls.iter().filter(constant).map(move |d| (i, d))
         })
         .collect();

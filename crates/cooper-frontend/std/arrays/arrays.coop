@@ -1,5 +1,16 @@
 # The standard `arrays` module: methods of the dynamic arrays, in scope everywhere.
 
+# The element at index `i`, or `None` when `xs[i]` would be out of range.
+(xs: T[]) func get(i: i64): Maybe T {
+    return if 0 <= i < xs.length() then Some(xs[i]) else None
+}
+
+# The elements from index `lo` up to `hi`, shared as `xs[lo..hi]` shares them, or `None` unless
+# `0 <= lo <= hi <= xs.length()`.
+(xs: T[]) func slice(lo: i64, hi: i64): Maybe T[] {
+    return if 0 <= lo <= hi <= xs.length() then Some(xs[lo..hi]) else None
+}
+
 # Whether any element equals `x`.
 (xs: T[]) func contains(x: T): bool {
     for y in xs do if y == x then return true

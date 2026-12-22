@@ -1221,7 +1221,7 @@ impl<'a> Pass<'a> {
                 self.eval_all(&args[1..]);
                 held
             }
-            ArrayLength | StringLength | StringByteAt | BitCast | FloatMath(_) | SourceLocation | ToCString
+            ArrayLength | StringLength | StringByteAt | StringCharAt | BitCast | FloatMath(_) | SourceLocation | ToCString
             | FromCString => {
                 self.eval_all(args);
                 Set::new()

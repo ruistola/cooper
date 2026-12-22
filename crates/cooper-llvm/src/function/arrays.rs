@@ -24,8 +24,9 @@ impl Emitter<'_, '_> {
         Ok(self.load(&out).expect("a string has a value"))
     }
 
-    /// `s.length()` and `s[lo..hi]` on a string: its size in bytes, and the byte range
-    /// as a string sharing the original's storage.
+    /// `s.length()`, `s.byteAt(i)`, `s.charAt(i)`, and `s[lo..hi]` on a string: its size in
+    /// bytes, the byte or char at an offset, and the byte range as a string sharing the
+    /// original's storage.
     fn string_intrinsic(&mut self, op: Intrinsic, args: &[IrExpr], span: Span) -> Result<Value, CodegenError> {
         let string = self.expr(&args[0])?.expect("a string has a value");
         let (data, length) = self.string_parts(&string);
@@ -33,14 +34,25 @@ impl Emitter<'_, '_> {
             if op == Intrinsic::StringData {
                 return Ok(Value { ty: "ptr".to_string(), operand: data });
             }
-            if op == Intrinsic::StringByteAt {
+            if matches!(op, Intrinsic::StringByteAt | Intrinsic::StringCharAt) {
                 let index = self.expr(&args[1])?.expect("an index has a value");
                 let index = self.widen_index(&index, &args[1].ty);
                 let outside = self.assign(&format!("icmp uge i64 {index}, {length}"));
                 self.panic_if(&outside, "index out of bounds", span);
                 let slot = self.assign(&format!("getelementptr i8, ptr {data}, i64 {index}"));
                 let operand = self.assign(&format!("load i8, ptr {slot}"));
-                return Ok(Value { ty: "i8".to_string(), operand });
+                if op == Intrinsic::StringByteAt {
+                    return Ok(Value { ty: "i8".to_string(), operand });
+                }
+                let high = self.assign(&format!("and i8 {operand}, -64"));
+                let inside = self.assign(&format!("icmp eq i8 {high}, -128"));
+                self.panic_if(&inside, "string offset is not on a char boundary", span);
+                let width = self.stack_alloc("i32");
+                self.module.declare("declare i32 @cooper_decode_char(ptr, i64, i64, ptr)");
+                let operand = self.assign(&format!(
+                    "call i32 @cooper_decode_char(ptr {data}, i64 {length}, i64 {index}, ptr {width})"
+                ));
+                return Ok(Value { ty: "i32".to_string(), operand });
             }
             return Ok(Value { ty: "i64".to_string(), operand: length });
         };
@@ -174,7 +186,7 @@ impl Emitter<'_, '_> {
                 operand: format!("{{ ptr {bytes}, i64 {} }}", text.len()),
             }));
         }
-        if matches!(op, Intrinsic::StringLength | Intrinsic::StringByteAt | Intrinsic::StringData | Intrinsic::StringSlice { .. }) {
+        if matches!(op, Intrinsic::StringLength | Intrinsic::StringByteAt | Intrinsic::StringCharAt | Intrinsic::StringData | Intrinsic::StringSlice { .. }) {
             return self.string_intrinsic(op, args, span).map(Some);
         }
         let (Type::Array(elem) | Type::StaticArray(elem, _)) = &args[0].ty else {
@@ -206,6 +218,7 @@ impl Emitter<'_, '_> {
             | Intrinsic::Pad { .. }
             | Intrinsic::StringLength
             | Intrinsic::StringByteAt
+            | Intrinsic::StringCharAt
             | Intrinsic::StringData
             | Intrinsic::BitCast
             | Intrinsic::FloatMath(_)

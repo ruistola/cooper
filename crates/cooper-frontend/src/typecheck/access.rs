@@ -154,9 +154,8 @@ impl<'g> TypeChecker<'g> {
         if matches!(target_type, Type::Enum { .. }) {
             return self.check_enum_method(&target_type, field, span);
         }
-        // An array exposes a compiler-blessed method set (`xs.length()`, the `get`/
-        // `set` that index syntax binds to) rather than data fields; these resolve by
-        // name against the builtin registry.
+        // An array exposes a compiler-blessed method set (`xs.length()`, `xs.push(v)`, …)
+        // rather than data fields; these resolve by name against the builtin registry.
         if let Type::StaticArray(..) = &target_type {
             if field == "length" {
                 return Some(crate::builtins::array_method(field, &Type::Unit).expect("arrays have a length"));

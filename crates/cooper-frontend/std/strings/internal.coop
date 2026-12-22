@@ -32,6 +32,11 @@ func cFloat(s: string): f64 {
     return strtod(&text[0], nil)
 }
 
+# Whether offset `i`, from 0 to `s.length()`, is a char boundary: the end, or not a continuation byte.
+func startsChar(s: string, i: i64): bool {
+    return i == s.length() or (s.byteAt(i) and 0xC0) != 0x80
+}
+
 func charCount(s: string): i64 {
     n := 0
     for _ in s do n += 1

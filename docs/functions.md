@@ -84,12 +84,12 @@ modules are part of every program, so the methods need no `use`.
 
 | Type | Methods in |
 |---|---|
-| `string` | `crates/cooper-frontend/std/strings/strings.coop` (`contains`, `split`, `trim`, `parseInt`, …; `strings.Builder`, `strings.join`) |
-| `T[]` | `crates/cooper-frontend/std/arrays/arrays.coop` (`map`, `filter`, `reduce`, `sort`, `sortBy`, …) |
+| `string` | `crates/cooper-frontend/std/strings/strings.coop` (`slice`, `floor`, `contains`, `split`, `trim`, `parseInt`, …; `strings.Builder`, `strings.join`) |
+| `T[]` | `crates/cooper-frontend/std/arrays/arrays.coop` (`get`, `slice`, `map`, `filter`, `reduce`, `sort`, …) |
 | `char` | `crates/cooper-frontend/std/chars/chars.coop` (`isAsciiDigit`, `toAsciiUpper`, …) |
 | numeric types | `crates/cooper-frontend/std/math/math.coop` (checked conversions `toU8`, …) |
 
-The methods the compiler implements are in `crates/cooper-frontend/src/builtins.rs` (`length`, `push`, `copy`, `byteAt`, …).
+The methods the compiler implements are in `crates/cooper-frontend/src/builtins.rs` (`length`, `push`, `copy`, `byteAt`, `charAt`, …).
 
 * String methods work in byte offsets. ASCII-only methods say so in their names (`toAsciiLower`); the plain names
   are reserved for Unicode-aware versions.

@@ -2,9 +2,14 @@
 # stdout: 104 195 h é llo h
 # stdout: h�i
 # stdout: 7 Some("héllo!")
+# stdout: Some("é") None None None
+# stdout: h llo héllo false
+# stdout: 0:h 1:é 3:l 4:l 5:o é
 # A string is always valid UTF-8: `byteAt` reads a byte, slicing works in byte offsets that
-# must start a char, and bytes C hands back that are not valid UTF-8 become U+FFFD. A `u8[]`
-# takes a string's bytes with `pushString` and gives them back as text with `utf8`.
+# must start a char (`slice` returns `None` for any other, and `floor` and `ceil` snap an
+# offset to one), `charAt` decodes the char starting at an offset, and bytes C hands back
+# that are not valid UTF-8 become U+FFFD. A `u8[]` takes a string's bytes with `pushString`
+# and gives them back as text with `utf8`.
 use {
     std.io,
     std.ffi,
@@ -22,4 +27,16 @@ func main() {
     bytes.pushString("")
     bytes.push(u8('!'))
     io.println("{bytes.length()} {bytes.utf8()}")
+
+    # `é` is bytes 1 and 2.
+    io.println("{s.slice(1, 3)} {s.slice(2, 3)} {s.slice(3, 9)} {s.slice(3, 1)}")
+    io.println("{s[..s.floor(2)]} {s[s.ceil(2)..]} {s[s.floor(-5)..s.ceil(99)]} {s.floor(2) == 2}")
+    steps := ""
+    i := 0
+    while i < s.length() do {
+        r := s.charAt(i)
+        steps += "{i}:{r} "
+        i += r.utf8Length()
+    }
+    io.println("{steps}{s.charAt(s.floor(2))}")
 }

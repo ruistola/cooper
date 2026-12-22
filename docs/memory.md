@@ -21,7 +21,8 @@ xs.push(9)                     # grows xs; returns the element
 ```
 
 * Indices may be any integer type. Lengths and iteration indices are `i64`. Out-of-range indices and slice bounds
-  stop the program.
+  stop the program. The checked forms return a `Maybe` instead: `xs.get(i)` and `xs.slice(lo, hi)`, for indices the
+  program has not already checked, such as ones from input.
 * Slices: `xs[lo..hi]`, `xs[lo..=hi]`, `xs[lo..]`, `xs[..hi]`, `xs[..]`.
 * `push` and `reserve` change only the array they are called on. A function that takes `T[]` can write the caller's
   elements; one that grows the caller's array takes `T[]^` or returns the array.
@@ -48,8 +49,19 @@ sum(rgb[..])                   # a slice is a T[] sharing the elements
 ## Strings and chars
 
 * A `string` is an immutable, always valid UTF-8 byte buffer. `s.length()` is its size in bytes, `s.byteAt(i)` a
-  byte (`u8`), and `s[lo..hi]` a view of those bytes. Offsets that are out of range or inside a char stop the
-  program.
+  byte (`u8`), `s.charAt(i)` the char starting at offset `i`, and `s[lo..hi]` a view of those bytes. Offsets that are
+  out of range or inside a char stop the program; within ASCII text every offset is a char boundary.
+* `s.slice(lo, hi)` is the checked form of `s[lo..hi]`, returning a `Maybe string`. `s.floor(i)` and `s.ceil(i)` give
+  the nearest char boundary at or before and at or after `i`, clamped to `0..=s.length()`, so `s[..s.floor(80)]`
+  keeps at most 80 bytes and never cuts a char.
+
+```
+s := "héllo"                   # `é` is bytes 1 and 2
+s.slice(1, 3)                  # Some("é"); s.slice(2, 3) is None
+s[s.floor(2)..s.ceil(2)]       # "é"
+r := s.charAt(1)               # 'é'; the next char is at 1 + r.utf8Length()
+```
+
 * `for r in s` yields chars; `for (i, r) in s` also yields byte offsets.
 * A `char` is a Unicode scalar value, not a byte and not necessarily one visible character (`é` may be two chars).
   It has comparisons but no arithmetic. `u32(r)` is its value; `string(r)` its text.

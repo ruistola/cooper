@@ -2074,13 +2074,14 @@ impl Lower<'_> {
         match self.types.get(&target.span) {
             Some(Type::Array(_) | Type::StaticArray(..)) => {}
             Some(Type::Pointer(inner)) if matches!(**inner, Type::Array(_) | Type::StaticArray(..)) => {}
-            Some(ty) if is_string(ty) && matches!(name.as_str(), "length" | "byteAt" | "data") => {
+            Some(ty) if is_string(ty) && matches!(name.as_str(), "length" | "byteAt" | "charAt" | "data") => {
                 let mut lowered = vec![self.expr(target)?];
                 for arg in args {
                     lowered.push(self.expr(arg)?);
                 }
                 let op = match name.as_str() {
                     "byteAt" => Intrinsic::StringByteAt,
+                    "charAt" => Intrinsic::StringCharAt,
                     "data" => Intrinsic::StringData,
                     _ => Intrinsic::StringLength,
                 };
@@ -2094,8 +2095,6 @@ impl Lower<'_> {
         }
         let op = match name.as_str() {
             "length" => Intrinsic::ArrayLength,
-            "get" => Intrinsic::ArrayGet,
-            "set" => Intrinsic::ArraySet,
             "push" => Intrinsic::ArrayPush,
             "copy" => Intrinsic::ArrayCopy,
             "reserve" => Intrinsic::ArrayReserve,

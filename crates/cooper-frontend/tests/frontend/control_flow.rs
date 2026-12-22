@@ -33,13 +33,6 @@ fn array_exposes_a_blessed_length_method() {
 }
 
 #[test]
-fn array_index_syntax_binds_to_blessed_get_and_set() {
-    // `a[i]` reads like the blessed `get` and `a[i] = v` writes like `set`; the
-    // explicit methods take an `i64` index.
-    ok("func f(xs: i32[], i: i64): i32 {\n  xs[i] = xs.get(i) + 1\n  xs.set(i, 0)\n  return xs[i]\n}");
-}
-
-#[test]
 fn index_syntax_accepts_any_integer_type_but_nothing_else() {
     ok("func f(xs: i32[], a: i32, b: u8, c: i64): i32 {\n  return xs[a] + xs[b] + xs[c] + xs[0]\n}");
     err(
@@ -77,7 +70,7 @@ fn addressing_a_built_in_array_element_is_allowed() {
 
 #[test]
 fn array_push_grows_the_array_in_place_and_gives_back_the_element() {
-    ok("func f(xs: i32[]): i32 {\n  n := xs.push(9)\n  return xs.get(0) + n\n}");
+    ok("func f(xs: i32[]): i32 {\n  n := xs.push(9)\n  return xs[0] + n\n}");
 }
 
 #[test]

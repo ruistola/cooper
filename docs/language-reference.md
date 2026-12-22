@@ -287,8 +287,11 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
   each pass's loop variable, is a fresh variable, so a closure made in a loop keeps its own.
 * `for r in s` and `for (i, r) in s` iterate a string by char and byte offset.
 * A `string` is an immutable, always valid UTF-8 byte buffer: `s.length()` is its size in
-  bytes, `s.byteAt(i)` a `u8`, and `s[lo..hi]` a view of those bytes. Offsets panic when out of
-  range or inside a char ([Strings and chars](./memory.md#strings-and-chars)).
+  bytes, `s.byteAt(i)` a `u8`, `s.charAt(i)` a `char`, and `s[lo..hi]` a view of those bytes.
+  Offsets panic when out of range or inside a char; `s.slice(lo, hi)` returns a `Maybe` instead,
+  and `s.floor(i)`/`s.ceil(i)` snap an offset to a char boundary
+  ([Strings and chars](./memory.md#strings-and-chars)). Arrays have `xs.get(i)` and
+  `xs.slice(lo, hi)` as the checked forms of indexing and slicing.
 * Methods of `string`, arrays, `char`, and the numeric types (`s.split`, `xs.map`, `n.toU8()`, …)
   come from the standard library and are in scope everywhere
   ([Methods of built-in types](./functions.md#methods-of-built-in-types)). `std.math` has

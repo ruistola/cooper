@@ -1,0 +1,6 @@
+# exit: 101
+# stderr: panic: string offset is not on a char boundary at
+func main(): i32 {
+    s := "héllo"
+    return i32(u32(s.charAt(2)))
+}

@@ -393,9 +393,9 @@ pub enum Intrinsic {
     ArrayLiteral,
     /// `length(): u64` — the element count of an array. Args: `[array]`.
     ArrayLength,
-    /// `get(i): T` — the element at an index (the `a[i]` read). Args: `[array, index]`.
+    /// The element at an index (the `a[i]` read). Args: `[array, index]`.
     ArrayGet,
-    /// `set(i, v): unit` — store an element at an index (the `a[i] = v` write).
+    /// Store an element at an index (the `a[i] = v` write).
     /// Args: `[array, index, value]`.
     ArraySet,
     /// `push(v): T` — append in place, through the array's place, yielding `v`.
@@ -419,6 +419,8 @@ pub enum Intrinsic {
     Spawn,
     /// `byteAt(i): u8` — the byte at an offset of a string. Args: `[string, index]`.
     StringByteAt,
+    /// `charAt(i): char` — the char starting at an offset of a string. Args: `[string, index]`.
+    StringCharAt,
     /// The bytes of a string from `start` up to `end` (exclusive, or inclusive when
     /// `inclusive`), sharing the original's storage (`s[lo..hi]`). Args: `[string,
     /// start]` to the string's end, or `[string, start, end]`.

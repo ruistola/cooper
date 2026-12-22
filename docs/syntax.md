@@ -186,6 +186,9 @@ for BINDINGS in ITER do BODY
 
 * Loop variables are bound afresh each pass: assigning one does not affect iteration, and a closure keeps its pass's
   variable.
+* An array loop iterates a copy of the array taken at the start, as `ys := xs` makes one: the length is fixed, so
+  elements pushed in the body are not visited. Writes to elements not yet visited are seen, unless a push has moved
+  the array to new storage ([Arrays](./memory.md#arrays)). To act on elements after the loop, collect them first.
 * `break` and `continue` target the innermost loop of the same function.
 * A `while` condition may bind with `is` ([Testing one pattern](./sum-types.md#testing-one-pattern)).
 

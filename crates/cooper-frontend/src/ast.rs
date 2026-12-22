@@ -545,7 +545,7 @@ pub enum StmtKind {
         /// An `extern union`: C's untagged union, every member at offset zero.
         extern_union: bool,
     },
-    UnionDecl {
+    EnumDecl {
         name: String,
         name_span: Span,
         type_params: Vec<String>,

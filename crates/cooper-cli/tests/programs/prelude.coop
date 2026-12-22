@@ -8,7 +8,7 @@ use {
     std.io,
 }
 
-union Option T {
+enum Option T {
     Nothing,
     Some(T),
 }

@@ -867,7 +867,7 @@ impl<'a> Pass<'a> {
             Type::Primitive(name) if name == "string" => true,
             Type::StaticArray(elem, _) => self.can_hold(elem, seen),
             Type::Tuple(elems) => elems.iter().any(|e| self.can_hold(e, seen)),
-            Type::Struct { .. } | Type::Union { .. } => {
+            Type::Struct { .. } | Type::Enum { .. } => {
                 if seen.iter().any(|s| s.equals(ty)) {
                     return false;
                 }

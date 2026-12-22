@@ -17,7 +17,7 @@ Most files start with a `//!` comment explaining their design. This document is 
   included), and tests drive it from in-memory sources. All filesystem, process, and `toml` use is in `cooper-cli`.
 * **Modules are checked against interfaces.** A module sees only the exported signatures of its dependencies, never
   their bodies, to keep separate compilation possible.
-* **Types are nominal references.** A struct or union `Type` is its identity (`TypeId`: module and name) plus type
+* **Types are nominal references.** A struct or enum `Type` is its identity (`TypeId`: module and name) plus type
   arguments; members live once in `TypeDefs`.
 * **Nothing is inferred twice.** Lowering reads the checker's `span → Type` and `span → ItemRef` tables, and never
   sees an unresolved type.

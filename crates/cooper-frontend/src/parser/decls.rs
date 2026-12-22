@@ -360,9 +360,9 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_union_decl_stmt(&mut self) -> PResult<Stmt> {
+    pub(super) fn parse_enum_decl_stmt(&mut self) -> PResult<Stmt> {
         let start = self.peek().span;
-        self.expect(Union)?;
+        self.expect(Enum)?;
         let name_token = self.expect(Identifier)?;
         let (name, name_span) = (name_token.text, name_token.span);
         let mut type_params = Vec::new();
@@ -402,7 +402,7 @@ impl Parser {
         }
         self.expect(CloseCurly)?;
         Ok(Stmt {
-            kind: StmtKind::UnionDecl {
+            kind: StmtKind::EnumDecl {
                 name,
                 name_span,
                 type_params,

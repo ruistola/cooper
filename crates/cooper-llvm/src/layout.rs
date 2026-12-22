@@ -95,7 +95,7 @@ impl Module<'_> {
                 format!("{{ {} }}", fields.join(", "))
             }
             Type::Struct { .. } => self.struct_type(ty)?,
-            Type::Union { .. } => self.union_type(ty)?,
+            Type::Enum { .. } => self.enum_type(ty)?,
             Type::Infer(_) => unreachable!("inference variables are resolved before code generation"),
             _ => return Err(format!("values of type {ty}")),
         };
@@ -154,7 +154,7 @@ impl Module<'_> {
 
     /// The named LLVM struct type of sum type instantiation `ty`, defined on first use:
     /// a tag and a payload area large enough for every variant.
-    fn union_type(&mut self, ty: &Type) -> Result<String, Unsupported> {
+    fn enum_type(&mut self, ty: &Type) -> Result<String, Unsupported> {
         let name = format!("%{}", mangle::type_name(ty));
         if self.types.contains_key(&name) {
             return Ok(name);
@@ -207,7 +207,7 @@ impl Module<'_> {
                 .iter()
                 .map(|(_, member)| self.size_bound(member).max(8))
                 .sum(),
-            Type::Union { .. } => {
+            Type::Enum { .. } => {
                 let largest = self
                     .defs
                     .variant_order(ty)

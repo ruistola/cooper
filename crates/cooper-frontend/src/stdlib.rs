@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use crate::ast::{TypeExpr, TypeExprKind};
 use crate::project::{Module, ModulePath, Project, SourceFile};
 use crate::resolve::{Callable, Globals, Signature};
-use crate::types::{StructDef, Type, TypeId, UnionDef};
+use crate::types::{StructDef, Type, TypeId, EnumDef};
 
 /// The module path of standard input and output.
 pub const IO_MODULE: &str = "std.io";
@@ -61,15 +61,15 @@ pub fn thread_type() -> Type {
 pub(crate) fn prelude() -> Globals {
     let param = |name: &str| Type::TypeParam(name.to_string());
     let mut globals = module(PRELUDE_MODULE);
-    let mut union = |name: &str, params: &[&str], variants: Vec<(&str, Vec<Type>)>| {
+    let mut sum_type = |name: &str, params: &[&str], variants: Vec<(&str, Vec<Type>)>| {
         let id = TypeId {
             module: PRELUDE_MODULE.to_string(),
             name: name.to_string(),
         };
-        globals.unions.insert(name.to_string(), id.clone());
-        globals.defs.unions.insert(
+        globals.enums.insert(name.to_string(), id.clone());
+        globals.defs.enums.insert(
             id,
-            UnionDef {
+            EnumDef {
                 type_params: params.iter().map(|p| p.to_string()).collect(),
                 variant_order: variants.iter().map(|(v, _)| v.to_string()).collect(),
                 variants: variants.into_iter().map(|(v, slots)| (v.to_string(), slots)).collect(),
@@ -77,8 +77,8 @@ pub(crate) fn prelude() -> Globals {
             },
         );
     };
-    union("Maybe", &["T"], vec![("None", vec![]), ("Some", vec![param("T")])]);
-    union("Result", &["T", "E"], vec![("Ok", vec![param("T")]), ("Err", vec![param("E")])]);
+    sum_type("Maybe", &["T"], vec![("None", vec![]), ("Some", vec![param("T")])]);
+    sum_type("Result", &["T", "E"], vec![("Ok", vec![param("T")]), ("Err", vec![param("E")])]);
     let Type::Struct { id, .. } = thread_type() else { unreachable!() };
     globals.structs.insert(id.name.clone(), id.clone());
     globals.defs.structs.insert(

@@ -135,6 +135,8 @@ pub enum TokenKind {
     Do,
     #[token("else")]
     Else,
+    #[token("enum")]
+    Enum,
     #[token("extern")]
     Extern,
     #[token("false")]
@@ -243,6 +245,7 @@ impl std::fmt::Display for TokenKind {
             Directive => "directive",
             Do => "'do'",
             Else => "'else'",
+            Enum => "'enum'",
             Extern => "'extern'",
             False => "'false'",
             For => "'for'",

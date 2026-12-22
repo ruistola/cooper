@@ -327,7 +327,7 @@ impl Emitter<'_, '_> {
                             value.ty, value.operand
                         ));
                     }
-                    None if matches!(ty, Type::Union { .. }) => {
+                    None if matches!(ty, Type::Enum { .. }) => {
                         let tag = self.tag(&value);
                         let mut arms = String::new();
                         for (case, label) in cases.iter().zip(&case_labels) {

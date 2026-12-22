@@ -26,7 +26,7 @@ pub struct StructDef {
 /// A sum type declaration's body: its type parameters and its variants' payload
 /// types, with the variants' declaration order.
 #[derive(Debug, Clone, Default)]
-pub struct UnionDef {
+pub struct EnumDef {
     pub type_params: Vec<String>,
     pub variants: HashMap<String, Vec<Type>>,
     pub variant_order: Vec<String>,
@@ -40,7 +40,7 @@ pub struct UnionDef {
 #[derive(Debug, Clone, Default)]
 pub struct TypeDefs {
     pub structs: HashMap<TypeId, StructDef>,
-    pub unions: HashMap<TypeId, UnionDef>,
+    pub enums: HashMap<TypeId, EnumDef>,
 }
 
 impl TypeDefs {
@@ -49,7 +49,7 @@ impl TypeDefs {
     pub fn is_abstract_in(&self, id: &TypeId, module: &str) -> bool {
         let private = match self.structs.get(id) {
             Some(def) => def.private,
-            None => self.unions.get(id).is_some_and(|def| def.private),
+            None => self.enums.get(id).is_some_and(|def| def.private),
         };
         private && id.module != module
     }
@@ -59,7 +59,7 @@ impl TypeDefs {
     pub fn type_params(&self, ty: &Type) -> &[String] {
         match ty {
             Type::Struct { id, .. } => self.structs.get(id).map_or(&[], |d| &d.type_params),
-            Type::Union { id, .. } => self.unions.get(id).map_or(&[], |d| &d.type_params),
+            Type::Enum { id, .. } => self.enums.get(id).map_or(&[], |d| &d.type_params),
             _ => &[],
         }
     }
@@ -98,10 +98,10 @@ impl TypeDefs {
 
     /// The payload of `variant` of sum type `ty`, substituted by its arguments.
     pub fn payload(&self, ty: &Type, variant: &str) -> Option<Vec<Type>> {
-        let Type::Union { id, type_args } = ty else {
+        let Type::Enum { id, type_args } = ty else {
             return None;
         };
-        let def = self.unions.get(id)?;
+        let def = self.enums.get(id)?;
         let subst = binding(&def.type_params, type_args);
         let slots = def.variants.get(variant)?;
         Some(slots.iter().map(|t| t.substitute(&subst)).collect())
@@ -111,7 +111,7 @@ impl TypeDefs {
     /// other type.
     pub fn variant_order(&self, ty: &Type) -> &[String] {
         match ty {
-            Type::Union { id, .. } => self.unions.get(id).map_or(&[], |d| &d.variant_order),
+            Type::Enum { id, .. } => self.enums.get(id).map_or(&[], |d| &d.variant_order),
             _ => &[],
         }
     }
@@ -161,7 +161,7 @@ pub enum Type {
         type_args: Vec<Type>,
     },
     /// A declared sum type, by identity; its variants live in the [`TypeDefs`] table.
-    Union {
+    Enum {
         id: TypeId,
         type_args: Vec<Type>,
     },
@@ -206,7 +206,7 @@ impl Type {
                 },
             ) => ra.equals(rb) && pa.len() == pb.len() && pa.iter().zip(pb).all(|(x, y)| x.equals(y)),
             (Type::Struct { id: ia, type_args: aa }, Type::Struct { id: ib, type_args: ab })
-            | (Type::Union { id: ia, type_args: aa }, Type::Union { id: ib, type_args: ab }) => {
+            | (Type::Enum { id: ia, type_args: aa }, Type::Enum { id: ib, type_args: ab }) => {
                 ia == ib && aa.len() == ab.len() && aa.iter().zip(ab).all(|(x, y)| x.equals(y))
             }
             (Type::TypeParam(a), Type::TypeParam(b)) => a == b,
@@ -237,7 +237,7 @@ impl Type {
                 id: id.clone(),
                 type_args: type_args.iter().map(|a| a.substitute(subst)).collect(),
             },
-            Type::Union { id, type_args } => Type::Union {
+            Type::Enum { id, type_args } => Type::Enum {
                 id: id.clone(),
                 type_args: type_args.iter().map(|a| a.substitute(subst)).collect(),
             },
@@ -349,7 +349,7 @@ pub(crate) fn incomparable_given(t: &Type, defs: &TypeDefs, params: &mut Vec<Str
             .struct_members(t)?
             .iter()
             .find_map(|(_, member)| incomparable_given(member, defs, params)),
-        Type::Union { .. } => defs
+        Type::Enum { .. } => defs
             .variant_order(t)
             .iter()
             .flat_map(|v| defs.payload(t, v).unwrap_or_default())
@@ -414,7 +414,7 @@ impl Type {
                 param_types.iter().for_each(|p| p.collect_ids(out));
                 return_type.collect_ids(out);
             }
-            Type::Struct { id, type_args } | Type::Union { id, type_args } => {
+            Type::Struct { id, type_args } | Type::Enum { id, type_args } => {
                 out.push(id);
                 type_args.iter().for_each(|a| a.collect_ids(out));
             }
@@ -459,7 +459,7 @@ impl fmt::Display for Rendered<'_> {
                 let params: Vec<String> = param_types.iter().map(|p| r(p).to_string()).collect();
                 write!(f, "func({}):{}", params.join(","), r(return_type))
             }
-            Type::Struct { id, type_args } | Type::Union { id, type_args } => {
+            Type::Struct { id, type_args } | Type::Enum { id, type_args } => {
                 let name = if self.qualify.contains(&id.name) {
                     format!("{}.{}", id.module, id.name)
                 } else {

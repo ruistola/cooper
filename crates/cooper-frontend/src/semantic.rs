@@ -50,7 +50,7 @@ impl SemanticAnalyzer<'_> {
                 }
             }
             StmtKind::StructDecl { .. }
-            | StmtKind::UnionDecl { .. }
+            | StmtKind::EnumDecl { .. }
             | StmtKind::TypeAlias { .. }
             | StmtKind::ConstDecl { .. }
             | StmtKind::ExternFunc { .. } => {}

@@ -13,7 +13,7 @@ struct Node {
     next: Item,
 }
 
-union Item {
+enum Item {
     Empty,
     Num(i64),
     Text(string),

@@ -49,7 +49,7 @@ programs that use it); otherwise a module of this project under the module root.
 Everything a module declares is public, except the declarations of a file marked `#private`:
 
 * Its functions, methods, variables, constants, and aliases are visible only within the module (tests included).
-* Its structs and unions are **abstract** outside the module: other modules can name, hold, copy, compare, and
+* Its structs and enums are **abstract** outside the module: other modules can name, hold, copy, compare, and
   format them, and call the methods other files declare on them, but not access fields, write literals, construct
   variants, or match them.
 

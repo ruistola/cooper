@@ -174,11 +174,11 @@ fn analyze_parsed(mut parsed: Vec<ParsedModule>, test_modules: &HashSet<ModulePa
     // is analyzed against all definitions resolved before it.
     let mut defs = TypeDefs::default();
     let prelude = crate::stdlib::prelude();
-    defs.unions.extend(prelude.defs.unions);
+    defs.enums.extend(prelude.defs.enums);
     defs.structs.extend(prelude.defs.structs);
     for (_, interface) in &standard {
         defs.structs.extend(interface.defs.structs.clone());
-        defs.unions.extend(interface.defs.unions.clone());
+        defs.enums.extend(interface.defs.enums.clone());
     }
     let mut interfaces: HashMap<ModulePath, Globals> = standard.into_iter().collect();
     let mut checked = Vec::new();
@@ -439,7 +439,7 @@ fn topological_order(
 #[derive(Default)]
 struct Imports {
     structs: HashMap<String, TypeId>,
-    unions: HashMap<String, TypeId>,
+    enums: HashMap<String, TypeId>,
     aliases: HashMap<String, crate::types::Type>,
     methods: HashMap<TypeId, HashMap<String, Signature>>,
     /// Bound modules by local name (`io`, or `web` for `http as web`), each mapped to
@@ -454,14 +454,14 @@ impl Imports {
     fn overlay(&self, base: &Globals) -> Globals {
         let mut globals = base.clone();
         let prelude = crate::stdlib::prelude();
-        for (name, id) in prelude.unions {
-            globals.unions.entry(name).or_insert(id);
+        for (name, id) in prelude.enums {
+            globals.enums.entry(name).or_insert(id);
         }
         for (name, id) in prelude.structs {
             globals.structs.entry(name).or_insert(id);
         }
         globals.structs.extend(self.structs.clone());
-        globals.unions.extend(self.unions.clone());
+        globals.enums.extend(self.enums.clone());
         globals.aliases.extend(self.aliases.clone());
         for (owner, methods) in &self.methods {
             globals
@@ -621,7 +621,7 @@ pub(crate) fn receiver_owner(ty: &TypeExpr, interface: &Globals) -> Option<TypeI
         TypeExprKind::Named(name) => interface
             .structs
             .get(name)
-            .or_else(|| interface.unions.get(name))
+            .or_else(|| interface.enums.get(name))
             .cloned()
             .or_else(|| crate::stdlib::builtin_receiver_owner(ty)),
         _ => crate::stdlib::builtin_receiver_owner(ty),
@@ -638,7 +638,7 @@ fn declared_names<'a>(files: impl IntoIterator<Item = &'a ParsedFile>) -> HashSe
         for stmt in &file.decls {
             match &stmt.kind {
                 StmtKind::StructDecl { name, .. }
-                | StmtKind::UnionDecl { name, .. }
+                | StmtKind::EnumDecl { name, .. }
                 | StmtKind::VarDecl { name, .. }
                 | StmtKind::ConstDecl { name, .. }
                 | StmtKind::TypeAlias { name, .. }
@@ -698,8 +698,8 @@ fn build_file_imports(
         for (name, id) in &interface.structs {
             imports.structs.insert(qualified(name), id.clone());
         }
-        for (name, id) in &interface.unions {
-            imports.unions.insert(qualified(name), id.clone());
+        for (name, id) in &interface.enums {
+            imports.enums.insert(qualified(name), id.clone());
         }
         for (name, ty) in &interface.aliases {
             imports.aliases.insert(qualified(name), ty.clone());
@@ -721,14 +721,14 @@ fn strip_imports(mut globals: Globals, imports: &Imports) -> Globals {
     for name in imports.structs.keys() {
         globals.structs.remove(name);
     }
-    for name in imports.unions.keys() {
-        globals.unions.remove(name);
+    for name in imports.enums.keys() {
+        globals.enums.remove(name);
     }
     for name in imports.aliases.keys() {
         globals.aliases.remove(name);
     }
     globals.structs.retain(|_, id| id.module != crate::stdlib::PRELUDE_MODULE);
-    globals.unions.retain(|_, id| id.module != crate::stdlib::PRELUDE_MODULE);
+    globals.enums.retain(|_, id| id.module != crate::stdlib::PRELUDE_MODULE);
     for owner in imports.methods.keys() {
         globals.methods.remove(owner);
     }

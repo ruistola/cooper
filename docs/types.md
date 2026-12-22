@@ -3,7 +3,7 @@
 ## Overview
 
 * First-order, no subtyping, inheritance, or variance: two types are equal or they are not.
-* Declared types (`struct`, `union`) are **nominal**: identical fields still make distinct types. Tuples and
+* Declared types (`struct`, `enum`) are **nominal**: identical fields still make distinct types. Tuples and
   function types are **structural**.
 * Every type has a zero value; `let x: T` holds it.
 * Behavior comes from a type's own methods. Generic code takes any behavior it needs as function arguments
@@ -17,7 +17,7 @@
 | Floats | `f32 f64` |
 | Other primitives | `bool`, `char` (a Unicode scalar value, not an integer), `string`, unit `()` |
 | Composites | tuple `(A, B)`, array `T[]`, static array `T[N]`, pointer `T^`, function `func(A, B): R` |
-| Declared | `struct`, `union` ([Sum Types](./sum-types.md)), `extern union` ([C Interop](./c-interop.md#unions)) |
+| Declared | `struct`, `enum` ([Enums and Sum Types](./sum-types.md)), `extern union` ([C Interop](./c-interop.md#unions)) |
 
 Arrays, strings, and pointers are covered in [Values and Memory](./memory.md).
 
@@ -91,7 +91,7 @@ always inferred at use sites.
 
 ```
 struct Map K V { … }
-union Tree T { Leaf, Node(T, Tree T, Tree T) }
+enum Tree T { Leaf, Node(T, Tree T, Tree T) }
 func map T U (xs: T[], f: func(T): U): U[] { … }
 let scores: Map string i32 = …
 ```

@@ -26,7 +26,7 @@ only reports diagnostics, and `cooper test dir` runs the tests of a project
 | `*p`, `&mut x`, `Box<T>` | `p^`, `&x`, `T^` (`^` is the pointer sigil in types and values) |
 | `Vec<i32>`, `[]int`, `Option<T>`, `Map<K, V>` | `i32[]`, `Maybe T`, `Map K V` (type application by juxtaposition) |
 | `fn id<T>(x: T) -> T` | `func id T (x: T): T` (binders follow the name; no angle brackets) |
-| `enum Shape { Circle(i32), Empty }` | `union Shape { Empty, Circle(i32) }` (list a lone payloadless variant first); `Maybe` and `Result` are built in |
+| `enum Shape { Circle(i32), Empty }` | the same, but list a lone payloadless variant first: `enum Shape { Empty, Circle(i32) }`; `Maybe` and `Result` are built in |
 | `Maybe::Some(5)` | `Maybe.Some(5)`, or bare `Some(5)` where inference fixes the sum type |
 | `use std::io;`, `import "fmt"` | `use { std.io }` (a braced block of module paths); everything from it is written `io.name`, types included |
 | `println!("{}", n)`, `fmt.Println(n)` | `io.println("n = {n}")` (every string literal interpolates) |
@@ -53,7 +53,7 @@ struct Point {
     y: i32,
 }
 
-union Shape {
+enum Shape {
     Empty,
     Circle(i32),
     Rect(i32, i32),
@@ -128,7 +128,7 @@ kind := match n with {               # integer, bool, tuple, struct, or sum-type
   SCREAMING_SNAKE_CASE, and everything else is camelCase. Casing matters to the compiler only in patterns (below).
 * A final parameter `vals: ...T` receives its arguments as a `T[]`; `f(xs...)` passes an array
   as them ([Functions](./functions.md#variadic-parameters)).
-* Reserved words: `and as break const continue defer do else extern false for func if in is let match nil or
+* Reserved words: `and as break const continue defer do else enum extern false for func if in is let match nil or
   repeat return struct then thread true type union until use while with xor`.
 * `thread f(args)` starts a green thread running the call and gives its `Thread` handle ([Concurrency](./concurrency.md)).
 * `type Name = T` names a type, transparently ([Syntax](./syntax.md#type-aliases)). A comment block directly above a declaration is its documentation.
@@ -156,11 +156,11 @@ useItem    ::= path ("as" ident)?                     # a module
 path       ::= ident ("." ident)*
 typeName   ::= (ident ".")? ident                     # another module's type: `sync.WaitGroup`
 
-decl       ::= struct | union | func | extern | "let" ident ":" type ("=" expr)?   # a module-level variable
+decl       ::= struct | enum | func | extern | "let" ident ":" type ("=" expr)?   # a module-level variable
              | "const" ident ":" type "=" expr        # a compile-time constant
 struct     ::= "struct" ident ident* "{" member* "}"  # ident* are type-parameter binders
 member     ::= ident ":" type
-union      ::= "union" ident ident* "{" variant* "}"
+enum       ::= "enum" ident ident* "{" variant* "}"
 variant    ::= ident ("(" type* ")")?
 func       ::= receiver? "func" ident ident* "(" param* ")" (":" type)? block
 extern     ::= "extern" "func" ident "(" param* ")" (":" type)?   # a C function
@@ -246,7 +246,7 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
 * Primitives: `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`, `bool`, `char` (a Unicode scalar value), `string`. Unit is `()`.
 * Composites: tuple `(A, B)`, array `T[]`, static array `T[3]` or `T[Size]` with a constant (a
   copied value; `a[..]` slices it to a `T[]`), pointer `T^`, function `func(A, B): R`.
-* Declared types are nominal: `struct` and `union`, optionally generic (`Box T`, `Result T E`).
+* Declared types are nominal: `struct` and `enum`, optionally generic (`Box T`, `Result T E`).
 * There is no implicit numeric conversion. Arithmetic needs both operands to share one type,
   and a literal takes the type its uses give it ([Numeric Types](./types.md#numeric-types)).
 
@@ -302,7 +302,7 @@ These are designed or reserved but rejected today. Do not write them:
 
 ## Where to read more
 
-[Syntax](./syntax.md), [Types](./types.md), [Sum Types](./sum-types.md),
+[Syntax](./syntax.md), [Types](./types.md), [Enums and Sum Types](./sum-types.md),
 [Functions](./functions.md), [Values and Memory](./memory.md),
 [Modules and Projects](./modules-and-projects.md), [Concurrency](./concurrency.md), and
 [C Interop](./c-interop.md).

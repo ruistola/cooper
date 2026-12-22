@@ -2,23 +2,23 @@
 # Sum types: construction (qualified and bare), payload matching, generic sum
 # types, recursion through a pointer, equality, the zero value, and patterns that
 # switch on variants within tuples.
-union Shape {
+enum Shape {
     Empty,
     Circle(i32),
     Rect(i32, i32),
 }
 
-union Maybe T {
+enum Maybe T {
     None,
     Some(T),
 }
 
-union Result T E {
+enum Result T E {
     Ok(T),
     Err(E),
 }
 
-union List {
+enum List {
     Nil,
     Cons(i32, List^),
 }

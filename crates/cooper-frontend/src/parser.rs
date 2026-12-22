@@ -60,7 +60,7 @@ pub fn parse_with_docs(tokens: Vec<Token>, mut docs: crate::lexer::Docs) -> Pars
         starts.insert(decl.span.start);
         match &decl.kind {
             StmtKind::StructDecl { members, .. } => starts.extend(members.iter().map(|m| m.span.start)),
-            StmtKind::UnionDecl { variants, .. } => starts.extend(variants.iter().map(|v| v.span.start)),
+            StmtKind::EnumDecl { variants, .. } => starts.extend(variants.iter().map(|v| v.span.start)),
             _ => {}
         }
     }
@@ -159,7 +159,7 @@ fn can_follow_semicolon(kind: TokenKind) -> bool {
             | Repeat
             | Return
             | Struct
-            | Union
+            | Enum
             | Type
             | True
             | Until
@@ -313,7 +313,7 @@ impl Parser {
                     self.advance();
                     return;
                 }
-                For | Func | Const | Extern | If | Let | Match | Return | Struct | Union | Type | Use | While
+                For | Func | Const | Extern | If | Let | Match | Return | Struct | Enum | Type | Use | While
                 | Until | Do | Repeat | Break | Continue | Defer
                     if depth == 0 =>
                 {
@@ -508,7 +508,7 @@ impl Parser {
             }
             Extern => self.parse_extern(),
             Struct => self.parse_struct_decl_stmt(),
-            Union => self.parse_union_decl_stmt(),
+            Enum => self.parse_enum_decl_stmt(),
             Type => self.parse_type_alias(),
             Const => self.parse_const_decl(),
             Let => self.parse_var_decl_stmt(),

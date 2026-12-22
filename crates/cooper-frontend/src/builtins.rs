@@ -72,7 +72,7 @@ fn is_u8(ty: &Type) -> bool {
 
 fn maybe(ty: Type) -> Type {
     let id = crate::types::TypeId { module: crate::stdlib::PRELUDE_MODULE.to_string(), name: "Maybe".to_string() };
-    Type::Union { id, type_args: vec![ty] }
+    Type::Enum { id, type_args: vec![ty] }
 }
 
 /// The bound signature of the blessed method `name` on the primitive type `ty`, or `None`

@@ -553,7 +553,7 @@ impl<'g> TypeChecker<'g> {
                 }
             }
             StmtKind::ConstDecl { .. } if self.current_return.is_some() => self.check_local_const(stmt),
-            StmtKind::ConstDecl { .. } | StmtKind::StructDecl { .. } | StmtKind::UnionDecl { .. } => {}
+            StmtKind::ConstDecl { .. } | StmtKind::StructDecl { .. } | StmtKind::EnumDecl { .. } => {}
             StmtKind::FuncDecl(func) if self.current_return.is_some() => self.check_nested_func(func),
             StmtKind::FuncDecl(func) => self.check_func_decl(func),
             StmtKind::ExternFunc { .. } => {

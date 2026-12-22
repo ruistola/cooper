@@ -166,7 +166,7 @@ fn module_binding_reaches_a_type_qualified() {
 #[test]
 fn module_binding_reaches_a_variant_qualified() {
     project_ok(&[
-        ("shapes", "union Shape {\n  Circle(i32),\n  Rect(i32, i32),\n}"),
+        ("shapes", "enum Shape {\n  Circle(i32),\n  Rect(i32, i32),\n}"),
         (
             "main",
             "use {\n  shapes,\n}\nfunc main() {\n  s := shapes.Shape.Circle(5)\n}",
@@ -208,7 +208,7 @@ fn qualified_types_are_written_in_signatures_patterns_and_type_applications() {
     project_ok(&[
         (
             "geo",
-            "struct Point {\n  x: i32,\n  y: i32,\n}\nunion Shape {\n  Dot,\n  Circle(Point, i32),\n}\nstruct Box T {\n  v: T,\n}",
+            "struct Point {\n  x: i32,\n  y: i32,\n}\nenum Shape {\n  Dot,\n  Circle(Point, i32),\n}\nstruct Box T {\n  v: T,\n}",
         ),
         (
             "main",
@@ -417,7 +417,7 @@ struct Rect {
   w: i32,
   h: i32,
 }
-union Shape {
+enum Shape {
   Square(i32),
   Rect(Rect),
 }

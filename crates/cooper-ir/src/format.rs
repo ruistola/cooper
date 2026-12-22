@@ -291,7 +291,7 @@ impl Formatters<'_> {
                     .collect();
                 enclose_all(&format!("{}{{", id.name), parts, "}", span)
             }
-            Type::Union { .. } => self.variants(ty, value, file, span),
+            Type::Enum { .. } => self.variants(ty, value, file, span),
             Type::Array(elem) | Type::StaticArray(elem, _) => self.array(elem, value, file, span),
             Type::Pointer(target) => self.pointer(target, value, file, span),
             _ => unreachable!("a value of type {ty} is never formatted by a formatter"),
@@ -472,7 +472,7 @@ fn reaches_pointer(defs: &TypeDefs, ty: &Type, visiting: &mut Vec<Type>) -> bool
         Type::Pointer(_) => true,
         Type::Array(elem) | Type::StaticArray(elem, _) => reaches_pointer(defs, elem, visiting),
         Type::Tuple(elems) => elems.iter().any(|e| reaches_pointer(defs, e, visiting)),
-        Type::Struct { .. } | Type::Union { .. } => {
+        Type::Struct { .. } | Type::Enum { .. } => {
             visiting.push(ty.clone());
             let parts: Vec<Type> = match ty {
                 Type::Struct { .. } => defs.struct_members(ty).unwrap_or_default().into_iter().map(|(_, t)| t).collect(),

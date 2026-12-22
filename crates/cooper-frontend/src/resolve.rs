@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{ArrayLength, FuncDecl, Stmt, StmtKind, TypeExpr, TypeExprKind, TypedIdent, VariantDef};
 use crate::diag::{Diagnostic, Span};
-use crate::types::{is_primitive_name, StructDef, Type, TypeDefs, TypeId, UnionDef};
+use crate::types::{is_primitive_name, StructDef, Type, TypeDefs, TypeId, EnumDef};
 
 /// The module-wide symbol table produced by resolution. Structs, sum types, and
 /// functions are global (only variables are block-scoped), so later passes read
@@ -97,7 +97,7 @@ pub struct Globals {
     /// Struct names in scope, by local spelling, to their identities.
     pub structs: HashMap<String, TypeId>,
     /// Sum type names in scope, by local spelling, to their identities.
-    pub unions: HashMap<String, TypeId>,
+    pub enums: HashMap<String, TypeId>,
     /// The definitions of every type reachable from this table, including those
     /// only reachable through another type's members.
     pub defs: TypeDefs,
@@ -136,8 +136,8 @@ impl Globals {
     }
 
     /// The sum type named `name` in scope, as its type (a generic one's template).
-    pub fn lookup_union(&self, name: &str) -> Option<Type> {
-        self.unions.get(name).map(|id| Type::Union {
+    pub fn lookup_enum(&self, name: &str) -> Option<Type> {
+        self.enums.get(name).map(|id| Type::Enum {
             id: id.clone(),
             type_args: Vec::new(),
         })
@@ -152,10 +152,10 @@ impl Globals {
     }
 
     /// The identity of the sum type `name` names: a sum type, or an alias of one.
-    pub fn union_id(&self, name: &str) -> Option<TypeId> {
+    pub fn enum_id(&self, name: &str) -> Option<TypeId> {
         match self.aliases.get(name) {
-            Some(Type::Union { id, .. }) => Some(id.clone()),
-            _ => self.unions.get(name).cloned(),
+            Some(Type::Enum { id, .. }) => Some(id.clone()),
+            _ => self.enums.get(name).cloned(),
         }
     }
 
@@ -163,8 +163,8 @@ impl Globals {
     /// `Maybe.Some`): the declaration, or the type an alias of one stands for.
     pub fn lookup_type_value(&self, name: &str) -> Option<Type> {
         self.lookup_struct(name)
-            .or_else(|| self.lookup_union(name))
-            .or_else(|| self.aliases.get(name).filter(|t| matches!(t, Type::Struct { .. } | Type::Union { .. })).cloned())
+            .or_else(|| self.lookup_enum(name))
+            .or_else(|| self.aliases.get(name).filter(|t| matches!(t, Type::Struct { .. } | Type::Enum { .. })).cloned())
     }
 
     pub fn lookup_func(&self, name: &str) -> Option<&Signature> {
@@ -177,7 +177,7 @@ impl Globals {
 
     pub(crate) fn type_name_taken(&self, name: &str) -> bool {
         self.structs.contains_key(name)
-            || self.unions.contains_key(name)
+            || self.enums.contains_key(name)
             || self.aliases.contains_key(name)
             || self.alias_spans.contains_key(name)
     }
@@ -213,7 +213,7 @@ pub fn declare_types(globals: &mut Globals, decls: &[Stmt], private: bool, diags
         }
         let (name, type_params, kind) = match &stmt.kind {
             StmtKind::StructDecl { name, type_params, extern_union, .. } => (name, type_params, Some(*extern_union)),
-            StmtKind::UnionDecl { name, type_params, .. } => (name, type_params, None),
+            StmtKind::EnumDecl { name, type_params, .. } => (name, type_params, None),
             _ => continue,
         };
         if globals.type_name_taken(name) {
@@ -232,8 +232,8 @@ pub fn declare_types(globals: &mut Globals, decls: &[Stmt], private: bool, diags
             globals.structs.insert(name.clone(), id.clone());
             globals.defs.structs.insert(id.clone(), StructDef { type_params, extern_union, private, ..Default::default() });
         } else {
-            globals.unions.insert(name.clone(), id.clone());
-            globals.defs.unions.insert(id.clone(), UnionDef { type_params, private, ..Default::default() });
+            globals.enums.insert(name.clone(), id.clone());
+            globals.defs.enums.insert(id.clone(), EnumDef { type_params, private, ..Default::default() });
         }
         globals.pending.insert(id);
     }
@@ -317,12 +317,12 @@ pub fn define_types(globals: &mut Globals, decls: &[Stmt], diags: &mut Vec<Diagn
                 members,
                 ..
             } => define_struct(globals, diags, name, type_params, members, stmt.span),
-            StmtKind::UnionDecl {
+            StmtKind::EnumDecl {
                 name,
                 type_params,
                 variants,
                 ..
-            } => define_union(globals, diags, name, type_params, variants, stmt.span),
+            } => define_enum(globals, diags, name, type_params, variants, stmt.span),
             _ => {}
         }
     }
@@ -356,7 +356,7 @@ pub fn check_type_sizes(globals: &Globals, decls: &[Stmt], diags: &mut Vec<Diagn
     for stmt in decls {
         let ty = match &stmt.kind {
             StmtKind::StructDecl { name, .. } => globals.lookup_struct(name),
-            StmtKind::UnionDecl { name, .. } => globals.lookup_union(name),
+            StmtKind::EnumDecl { name, .. } => globals.lookup_enum(name),
             _ => continue,
         };
         let Some(ty) = ty else { continue };
@@ -411,7 +411,7 @@ fn contains_by_value(ty: &Type, root: &Type, defs: &TypeDefs, path: &mut Vec<Typ
             .into_iter()
             .map(|(_, member)| member)
             .collect(),
-        Type::Union { .. } => defs
+        Type::Enum { .. } => defs
             .variant_order(ty)
             .iter()
             .flat_map(|v| defs.payload(ty, v).unwrap_or_default())
@@ -435,7 +435,7 @@ fn contains_by_value(ty: &Type, root: &Type, defs: &TypeDefs, path: &mut Vec<Typ
 fn same_declaration(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Struct { id: x, .. }, Type::Struct { id: y, .. })
-        | (Type::Union { id: x, .. }, Type::Union { id: y, .. }) => x == y,
+        | (Type::Enum { id: x, .. }, Type::Enum { id: y, .. }) => x == y,
         _ => false,
     }
 }
@@ -462,7 +462,7 @@ pub fn resolve_type(
             if let Some(alias) = globals.aliases.get(name) {
                 return Some(alias.clone());
             }
-            if let Some(ty) = globals.lookup_struct(name).or_else(|| globals.lookup_union(name)) {
+            if let Some(ty) = globals.lookup_struct(name).or_else(|| globals.lookup_enum(name)) {
                 let arity = globals.defs.type_params(&ty).len();
                 if arity > 0 {
                     diags.push(Diagnostic::error(
@@ -552,7 +552,7 @@ fn resolve_type_application(
         diags.push(Diagnostic::error(span, format!("type alias {name} takes no type arguments")));
         return None;
     }
-    let Some(template) = globals.lookup_struct(name).or_else(|| globals.lookup_union(name)) else {
+    let Some(template) = globals.lookup_struct(name).or_else(|| globals.lookup_enum(name)) else {
         diags.push(Diagnostic::error(
             span,
             format!("undefined generic type: {name}"),
@@ -585,7 +585,7 @@ fn resolve_type_application(
     }
     Some(match template {
         Type::Struct { id, .. } => Type::Struct { id, type_args: arg_types },
-        Type::Union { id, .. } => Type::Union { id, type_args: arg_types },
+        Type::Enum { id, .. } => Type::Enum { id, type_args: arg_types },
         other => other,
     })
 }
@@ -628,7 +628,7 @@ fn define_struct(
     }
 }
 
-fn define_union(
+fn define_enum(
     globals: &mut Globals,
     diags: &mut Vec<Diagnostic>,
     name: &str,
@@ -636,7 +636,7 @@ fn define_union(
     variants: &[VariantDef],
     span: Span,
 ) {
-    let Some(id) = claim_pending(globals, globals.unions.get(name).cloned()) else {
+    let Some(id) = claim_pending(globals, globals.enums.get(name).cloned()) else {
         return;
     };
     check_type_param_binders(type_params, span, globals, diags);
@@ -660,7 +660,7 @@ fn define_union(
         resolved.insert(variant.name.clone(), slots);
         order.push(variant.name.clone());
     }
-    if let Some(def) = globals.defs.unions.get_mut(&id) {
+    if let Some(def) = globals.defs.enums.get_mut(&id) {
         def.variants = resolved;
         def.variant_order = order;
     }
@@ -683,7 +683,7 @@ fn resolve_var_decl(
         || globals.funcs.contains_key(name)
         || globals.consts.contains_key(name)
         || globals.structs.contains_key(name)
-        || globals.unions.contains_key(name)
+        || globals.enums.contains_key(name)
     {
         diags.push(Diagnostic::error(
             span,

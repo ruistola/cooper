@@ -93,7 +93,7 @@ struct Queue V {
     limit: i64,
 }
 
-union Peer V {
+enum Peer V {
     Nobody,
     Busy,
     Lost,
@@ -165,7 +165,7 @@ func pause(word: i64^) {
     cooper_lock(word)
 }
 
-union Outcome {
+enum Outcome {
     Blocked,
     Committed,
     Retry,
@@ -195,7 +195,7 @@ struct Base {
 }
 
 # An operation whose result is a `T`; nothing happens until `wait`. The zero value never commits.
-union Event T {
+enum Event T {
     Choice((Event T)[]),
     Leaf(Base, func(): T),
     Guard(func(): Event T),

@@ -10,7 +10,7 @@ The other documents in `docs/`, read when the task touches their topic:
 
 * [Syntax](docs/syntax.md): lexical rules, strings and formatting, bindings, constants, operators, loops, `defer`
 * [Types](docs/types.md): type system, inference, numeric types, generics, equality, formatting
-* [Sum Types](docs/sum-types.md): `union`, `Maybe`/`Result`, `match`, patterns, `is`
+* [Enums and Sum Types](docs/sum-types.md): `enum`, `Maybe`/`Result`, `match`, patterns, `is`
 * [Functions](docs/functions.md): functions, closures, methods, polymorphism through function values
 * [Values and Memory](docs/memory.md): inline values, arrays, strings, pointers, nil, storage, allocation directives
 * [Modules and Projects](docs/modules-and-projects.md): project layout, `use`, visibility, tests

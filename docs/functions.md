@@ -118,7 +118,7 @@ If every variant of a sum type has one payload whose type has a method of the sa
 value receiver), the method can be called on the sum type value, and dispatches on the variant.
 
 ```
-union Attack { Melee(Melee), Ranged(Ranged) }   # both payloads declare isLethal(): bool
+enum Attack { Melee(Melee), Ranged(Ranged) }   # both payloads declare isLethal(): bool
 
 func anyLethal(attacks: Attack[]): bool {
   for a in attacks do if a.isLethal() then return true

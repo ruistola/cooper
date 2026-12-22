@@ -14,7 +14,7 @@
 use { std.io }
 
 struct Point { x: i32, y: f64 }
-union Shape { Dot, Circle(f64), Rect(Point, Point) }
+enum Shape { Dot, Circle(f64), Rect(Point, Point) }
 struct Node { value: i32, next: Node^ }
 struct Pair { left: Node^, right: Node^ }
 

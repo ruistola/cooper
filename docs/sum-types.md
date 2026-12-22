@@ -1,11 +1,12 @@
-# Sum Types
+# Enums and Sum Types
 
-`union` declares a nominal tagged union. Variants are not types; each has an optional positional payload.
+`enum` declares a sum type: a nominal tagged union. Variants are not types; each has an optional positional
+payload. An enum whose variants have no payloads is an enumeration.
 
 ```
-union Color { Red, Green, Blue }
+enum Color { Red, Green, Blue }
 
-union Shape {
+enum Shape {
   Empty,
   Circle(i32),
   Rect(i32, i32),
@@ -14,10 +15,10 @@ union Shape {
 
 * The zero value is the first variant with a zero payload. List a lone payloadless variant first, so that a
   zero-initialized value carries no payload.
-* A generic union binds parameters after its name (`union Tree T { … }`); each instantiation is a distinct type.
+* A generic enum binds parameters after its name (`enum Tree T { … }`); each instantiation is a distinct type.
 * `Maybe T { None, Some(T) }` and `Result T E { Ok(T), Err(E) }` are always in scope. A module may shadow them, and
-  its own unions may reuse the variant names.
-* A C union is `extern union` ([C Interop](./c-interop.md#unions)).
+  its own enums may reuse the variant names.
+* A C union is `extern union` ([C Interop](./c-interop.md#unions)); `union` is reserved for it.
 
 ## Construction
 

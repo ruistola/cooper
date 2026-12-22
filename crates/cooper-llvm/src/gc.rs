@@ -129,7 +129,7 @@ impl Module<'_> {
                     Layout::sequence(&fields)
                 }
             }
-            Type::Union { .. } => {
+            Type::Enum { .. } => {
                 // `{ i32 tag, [words x i64] payload }`: the payload starts at byte 8, and holds
                 // each variant's slots laid out as a struct.
                 let mut words = 0;

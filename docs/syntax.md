@@ -36,7 +36,7 @@ func step(s: State^) {
 
 * Source is UTF-8. Only comments, string literals, and char literals may hold non-ASCII text.
 * Naming: types PascalCase, constants SCREAMING_SNAKE_CASE, everything else camelCase. Casing has meaning only in
-  patterns ([Sum Types](./sum-types.md#patterns)), not for visibility.
+  patterns ([Enums and Sum Types](./sum-types.md#patterns)), not for visibility.
 * Escapes in string and char literals: `\n \t \r \0 \\ \" \' \{ \u{HEX}`.
 * A char literal holds one character or escape: `'x'`, `'é'`, `'\u{1F600}'`.
 

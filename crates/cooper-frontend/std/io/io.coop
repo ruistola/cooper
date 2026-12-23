@@ -38,17 +38,87 @@ struct File {
     state: FileState^,
 }
 
-# Standard input. `readln` and `readAll` read it through a buffer of their own, so reading it
-# directly as well can miss input they have buffered.
+# The standard streams. `readln` and `readAll` read standard input through a buffer of their own,
+# so reading `stdin` directly as well can miss input they have buffered.
 let stdin: File = fileOf(0)
+let stdout: File = fileOf(1)
+let stderr: File = fileOf(2)
+
+# Opens the file at `path` to read.
+func open(path: string): Result File Error {
+    return openAs(path, 0)
+}
+
+# Opens the file at `path` to write, created if it does not exist and emptied if it does.
+func create(path: string): Result File Error {
+    return openAs(path, 1)
+}
 
 # Reads at most `buf.length()` bytes into `buf` with one system call, giving the number read:
 # 0 at the end of the file, and otherwise at least 1 unless `buf` is empty.
 (f: File) func read(buf: u8[]): Result i64 Error {
-    if f.state == nil or !f.state.open then return Err(Closed)
+    fd := match f.fd() with {
+        Ok(fd) => fd
+        Err(e) => return Err(e)
+    }
     if buf.length() == 0 then return Ok(0)
-    n := cooper_blocking_read(f.state.fd, &buf[0], buf.length())
-    return if n < 0 then Err(errorOf(-n)) else Ok(n)
+    return counted(cooper_blocking_read(fd, &buf[0], buf.length()))
+}
+
+# Writes all of `s`.
+(f: File) func write(s: string): Result () Error {
+    fd := match f.fd() with {
+        Ok(fd) => fd
+        Err(e) => return Err(e)
+    }
+    if counted(cooper_blocking_write(fd, s.data(), s.length())) is Err(e) then return Err(e)
+    return Ok(())
+}
+
+# Writes all of `bytes`.
+(f: File) func writeBytes(bytes: u8[]): Result () Error {
+    fd := match f.fd() with {
+        Ok(fd) => fd
+        Err(e) => return Err(e)
+    }
+    if bytes.length() == 0 then return Ok(())
+    if counted(cooper_blocking_write(fd, &bytes[0], bytes.length())) is Err(e) then return Err(e)
+    return Ok(())
+}
+
+# Closes the file, for every copy. Using it afterwards, or closing it again, gives `Closed`. Close
+# a file only once no other thread uses it.
+(f: File) func close(): Result () Error {
+    fd := match f.fd() with {
+        Ok(fd) => fd
+        Err(e) => return Err(e)
+    }
+    f.state.open = false
+    if counted(i64(cooper_blocking_close(fd))) is Err(e) then return Err(e)
+    return Ok(())
+}
+
+# The contents of the file at `path`.
+func readFile(path: string): Result string Error {
+    f := match open(path) with {
+        Ok(f) => f
+        Err(e) => return Err(e)
+    }
+    defer f.close()
+    return reader(f).readAll()
+}
+
+# Writes `s` to the file at `path`, created if it does not exist and replaced if it does.
+func writeFile(path: string, s: string): Result () Error {
+    f := match create(path) with {
+        Ok(f) => f
+        Err(e) => return Err(e)
+    }
+    if f.write(s) is Err(e) then {
+        f.close()
+        return Err(e)
+    }
+    return f.close()
 }
 
 # A buffered reader of a file, which reads in large blocks however little each call takes.
@@ -133,22 +203,65 @@ func readAll(): Result string Error {
     return input.readAll()
 }
 
+# A buffered writer to a file, which writes in large blocks however little each call gives it.
+# Nothing reaches the file until the buffer fills or `flush` is called, which must also be done
+# before closing the file. Copies share the buffer. A writer is not safe for use by several
+# threads at once.
+struct Writer {
+    state: WriterState^,
+}
+
+# A buffered writer to `f`.
+func writer(f: File): Writer {
+    let s: WriterState
+    s.file = f
+    return Writer{state: &s}
+}
+
+# Writes `s`, into the buffer unless it does not fit. An error discards what was buffered.
+(w: Writer) func write(s: string): Result () Error {
+    st := w.state
+    if st.n + s.length() > st.buf.length() and w.flush() is Err(e) then return Err(e)
+    if s.length() >= st.buf.length() then return st.file.write(s)
+    for i in 0..s.length() do st.buf[st.n + i] = s.byteAt(i)
+    st.n += s.length()
+    return Ok(())
+}
+
+# Writes `bytes`, into the buffer unless they do not fit. An error discards what was buffered.
+(w: Writer) func writeBytes(bytes: u8[]): Result () Error {
+    st := w.state
+    if st.n + bytes.length() > st.buf.length() and w.flush() is Err(e) then return Err(e)
+    if bytes.length() >= st.buf.length() then return st.file.writeBytes(bytes)
+    for (i, b) in bytes do st.buf[st.n + i] = b
+    st.n += bytes.length()
+    return Ok(())
+}
+
+# Writes the buffered bytes to the file.
+(w: Writer) func flush(): Result () Error {
+    st := w.state
+    n := st.n
+    st.n = 0
+    return st.file.writeBytes(st.buf[..n])
+}
+
 # Writes `s` to standard error.
 func eprint(s: string) {
-    writeTo(2, s)
+    writeTo(stderr, s)
 }
 
 # Writes `s` and a newline to standard error.
 func eprintln(s: string) {
-    writeTo(2, s + "\n")
+    writeTo(stderr, s + "\n")
 }
 
 # Writes `s` to standard output.
 func print(s: string) {
-    writeTo(1, s)
+    writeTo(stdout, s)
 }
 
 # Writes `s` and a newline to standard output.
 func println(s: string) {
-    writeTo(1, s + "\n")
+    writeTo(stdout, s + "\n")
 }

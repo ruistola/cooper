@@ -5,11 +5,11 @@ use {
     std.sync,
 }
 
-extern func write(fd: i32, buf: u8^, count: u64): i64
 extern func fflush(stream: u8^): i32
-extern func cooper_lock(word: i64^)
-extern func cooper_unlock(word: i64^)
 extern func cooper_blocking_read(fd: i32, buf: u8^, count: i64): i64
+extern func cooper_blocking_write(fd: i32, buf: u8^, count: i64): i64
+extern func cooper_blocking_open(path: ffi.CString, mode: i32): i32
+extern func cooper_blocking_close(fd: i32): i32
 extern func cooper_utf8_width(p: u8^, left: i64): u32
 extern func strerror(code: i32): ffi.CString
 
@@ -21,6 +21,22 @@ struct FileState {
 func fileOf(fd: i32): File {
     s := FileState{fd: fd, open: true}
     return File{state: &s}
+}
+
+# Opens `path` in `cooper_blocking_open`'s `mode`.
+func openAs(path: string, mode: i32): Result File Error {
+    fd := cooper_blocking_open(ffi.CString(path), mode)
+    return if fd < 0 then Err(errorOf(-i64(fd))) else Ok(fileOf(fd))
+}
+
+# The open file's descriptor.
+(f: File) func fd(): Result i32 Error {
+    return if f.state == nil or !f.state.open then Err(Closed) else Ok(f.state.fd)
+}
+
+# The result of a system call that gives a count or a negative errno.
+func counted(n: i64): Result i64 Error {
+    return if n < 0 then Err(errorOf(-n)) else Ok(n)
 }
 
 const NEWLINE: u8 = 10
@@ -43,6 +59,13 @@ struct ReaderState {
     s.start = 0
     s.end = n
     return Ok(())
+}
+
+struct WriterState {
+    file: File,
+    buf: u8[8192],
+    # The buffered bytes are `buf[..n]`.
+    n: i64,
 }
 
 # What `readln` and `readAll` read standard input through, one thread at a time.
@@ -104,25 +127,15 @@ func text(bytes: u8[]): string {
     }
 }
 
-# Held while writing, so that the text of one call is never interleaved with another thread's.
-let writing: i64 = 0
+# Held while writing to standard output or error, so that the text of one call is never interleaved with another
+# thread's.
+let writing: sync.Mutex
 
-# Writes all of `s` to the file descriptor `fd`, as far as the descriptor accepts it.
-func writeTo(fd: i32, s: string) {
-    cooper_lock(&writing)
-    defer cooper_unlock(&writing)
+func writeTo(f: File, s: string) {
+    writing.lock()
+    defer writing.unlock()
     # Whatever C code has buffered for standard output goes out first, in order.
     fflush(nil)
-    n := s.length()
-    written := write(fd, s.data(), u64(n))
-    if written <= 0 or written == n then return
-    # A partial write is rare. The rest is copied out, since a string cannot be cut inside a char.
-    let rest: u8[]
-    for i in written..n do rest.push(s.byteAt(i))
-    offset := 0
-    while offset < rest.length() do {
-        more := write(fd, &rest[offset], u64(rest.length() - offset))
-        if more <= 0 then return
-        offset += more
-    }
+    # An error has nowhere to go.
+    f.write(s)
 }

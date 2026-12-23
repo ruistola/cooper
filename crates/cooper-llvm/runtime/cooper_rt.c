@@ -8,6 +8,7 @@
 
 #include "cooper.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -571,4 +572,29 @@ int64_t cooper_blocking_read(int32_t fd, void *buf, int64_t count) {
         ssize_t n = read(fd, buf, (size_t)count);
         if (n >= 0 || errno != EINTR) return n < 0 ? -errno : n;
     }
+}
+
+/* Writes all `count` bytes, giving `count` or a negative errno. */
+int64_t cooper_blocking_write(int32_t fd, const char *buf, int64_t count) {
+    for (int64_t done = 0; done < count;) {
+        ssize_t n = write(fd, buf + done, (size_t)(count - done));
+        if (n < 0 && errno != EINTR) return -errno;
+        if (n > 0) done += n;
+    }
+    return count;
+}
+
+/* Opens `path` to read (`mode` 0), or creates or truncates it to write (1), giving a descriptor or a negative errno.
+   The flags differ between systems, hence the mode. */
+int32_t cooper_blocking_open(const char *path, int32_t mode) {
+    int flags = O_CLOEXEC | (mode == 0 ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC);
+    for (;;) {
+        int fd = open(path, flags, 0666);
+        if (fd >= 0 || errno != EINTR) return fd < 0 ? -errno : fd;
+    }
+}
+
+/* Not retried when interrupted: on Linux the descriptor is closed even then, and may already be reused. */
+int32_t cooper_blocking_close(int32_t fd) {
+    return close(fd) < 0 ? -errno : 0;
 }

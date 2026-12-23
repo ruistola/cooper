@@ -1,0 +1,75 @@
+# exit: 0
+# stdout: line 4 is 5000 bytes
+# stdout: 5 lines: ["one", "", "ü�", "x…x", "last"]
+# stdout: bytes: [104, 105, 33]
+# stdout: Closed Closed
+# stdout: NotFound: No such file or directory
+# stdout: NotDirectory IsDirectory
+# Files: writing through a buffered writer, reading lines back (a line ending in `\r\n`, invalid
+# UTF-8, and a line longer than the reader's buffer), whole-file helpers, closing, and errors.
+use {
+    std.ffi,
+    std.io,
+}
+
+extern func getpid(): i32
+extern func unlink(path: ffi.CString): i32
+
+func lines(path: string): Result string[] io.Error {
+    f := match io.open(path) with {
+        Ok(f) => f
+        Err(e) => return Err(e)
+    }
+    defer f.close()
+    r := io.reader(f)
+    let out: string[]
+    while true do {
+        match r.readln() with {
+            Ok(m) => if m is Some(line) then out.push(line) else return Ok(out)
+            Err(e) => return Err(e)
+        }
+    }
+    return Ok(out)
+}
+
+func main(): i32 {
+    path := "/tmp/cooper-files-test-{getpid()}"
+    f := match io.create(path) with {
+        Ok(f) => f
+        Err(e) => return 1
+    }
+    w := io.writer(f)
+    w.write("one\r\n\nü")
+    w.writeBytes([255, 10])
+    long := "x"
+    while long.length() < 5000 do long += "x"
+    w.write(long + "\nlast")
+    w.flush()
+    f.close()
+
+    read := match lines(path) with {
+        Ok(read) => read
+        Err(e) => return 2
+    }
+    io.println("line 4 is {read[3].length()} bytes")
+    read[3] = "x…x"
+    io.println("{read.length()} lines: {read}")
+
+    io.writeFile(path, "hi!")
+    if io.readFile(path) is Ok(text) then io.println("bytes: {[text.byteAt(0), text.byteAt(1), text.byteAt(2)]}")
+
+    g := match io.open(path) with {
+        Ok(g) => g
+        Err(e) => return 3
+    }
+    copy := g
+    g.close()
+    let buf: u8[] = [0]
+    if copy.read(buf) is Err(a) and copy.close() is Err(b) then io.println("{a} {b}")
+
+    if io.open(path + ".missing") is Err(e) then io.println("{e}: {io.message(e)}")
+    (notDir, isDir) := (io.create(path + "/inside"), io.readFile("/tmp"))
+    if notDir is Err(a) and isDir is Err(b) then io.println("{a} {b}")
+    unlink(ffi.CString(path))
+    return 0
+}

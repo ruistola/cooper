@@ -27,17 +27,43 @@ while true do {
 * Where input becomes text, bytes that are not valid UTF-8 become U+FFFD. Code that needs the bytes reads them.
 * `while io.readln() is Ok(m) and m is Some(line) do …` is the short form, which stops at an error as at the end.
 
-## Files and readers
+## Files
 
-* An `io.File` is an open file or another source of bytes; `io.stdin` is standard input. Copies share the file.
-  A zero `File` is not open.
-* `f.read(buf)` is one system call: it fills at most `buf.length()` bytes of `buf` and gives the number read, 0 at
-  the end of the file.
-* `io.reader(f)` gives an `io.Reader`, which reads `f` in large blocks however little each call takes:
-  `r.readln()`, `r.readAll()`, and `r.read(buf)`. `io.readln` and `io.readAll` read through one of their own, so
-  reading `io.stdin` directly as well can miss input they have buffered.
-* A `Reader` is not safe for use by several threads at once; share one through a lock or a channel
-  ([Concurrency](./concurrency.md)). A `File` is, as each operation is one system call.
+```
+f := match io.create(path) with {
+    Ok(f) => f
+    Err(e) => return Err(e)
+}
+defer f.close()
+w := io.writer(f)
+for row in rows do w.write("{row.name},{row.count}\n")
+w.flush()
+```
+
+* An `io.File` is an open file or another source or destination of bytes: `io.open(path)` opens one to read,
+  `io.create(path)` to write (created, or emptied if it exists), and `io.stdin`, `io.stdout`, and `io.stderr` are
+  the standard streams. Copies share the file. A zero `File` is not open.
+* Each operation is one system call: `f.read(buf)` fills at most `buf.length()` bytes of `buf` and gives the
+  number read, 0 at the end of the file; `f.write(s)` and `f.writeBytes(bytes)` write all they are given.
+* `f.close()` closes the file for every copy; using it afterwards gives `Closed`. Nothing closes a file
+  implicitly: `defer f.close()`. Close a file only once no other thread uses it.
+* `io.readFile(path)` and `io.writeFile(path, s)` read or replace a whole file.
+
+## Buffering
+
+A system call costs around a microsecond, so reading a line a byte at a time, or writing many short pieces, is slow.
+A reader or writer moves data in large blocks however little each call takes; a `File` gives exact control of when
+data moves.
+
+* `io.reader(f)` gives an `io.Reader`: `r.readln()`, `r.readAll()`, and `r.read(buf)`. It reads ahead, so reading
+  the file directly as well can miss input the reader holds. `io.readln` and `io.readAll` read through a reader of
+  their own.
+* `io.writer(f)` gives an `io.Writer`: `w.write(s)` and `w.writeBytes(bytes)`. Nothing reaches the file until the
+  buffer fills or `w.flush()` is called, which must also be done before closing the file. An error discards what
+  was buffered.
+* A `Reader` or `Writer` is not safe for use by several threads at once; share one through a lock or a channel
+  ([Concurrency](./concurrency.md)). A `File` is, as each operation is one system call, and so are the functions
+  on the standard streams.
 
 ## Errors
 

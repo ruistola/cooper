@@ -75,11 +75,13 @@ void cooper_ready(void *thread);
 /* A thread blocked in `std.sync`'s `sync`, mirroring its `Waiter` struct. `state` goes WAITING -> SYNCED
    when something commits it (a peer, a source, a timer, a thread finishing), or WAITING -> CLAIMED -> SYNCED (or back to
    WAITING) while its own thread commits a match. Whoever wins the move to SYNCED then sets `chosen`
-   (from -1) to the index of the event it commits, and readies `owner`, which waits for `chosen`. */
+   (from -1) to the index of the event it commits, and readies `owner`, which waits for `chosen`. An input source
+   sets `retry` instead, without committing, and readies `owner`, which then polls its input events again. */
 typedef struct {
     int64_t state;
     int64_t chosen;
     void *owner;
+    int64_t retry;
 } CooperWaiter;
 enum { COOPER_WAITING, COOPER_CLAIMED, COOPER_SYNCED };
 
@@ -88,6 +90,10 @@ void cooper_wake_at(CooperWaiter *waiter, int64_t index, int64_t deadline);
 /* Whether the thread `id` still runs; if so, and `waiter` is not NULL, commit `waiter` to `index` when it
    finishes, if it is still waiting then. */
 bool cooper_wake_when_done(CooperWaiter *waiter, int64_t index, int64_t id);
+/* Set `waiter`'s `retry` and ready its owner once the file descriptor `fd` has input, if it is still waiting then. */
+void cooper_wake_when_readable(CooperWaiter *waiter, int32_t fd);
+/* Whether reading `fd` would not block: it has input, is at its end, or has failed. */
+bool cooper_readable(int32_t fd);
 
 /* Sequentially consistent atomics on a word. cooper_add gives the new value. */
 bool cooper_cas(int64_t *word, int64_t old, int64_t new_value);

@@ -30,6 +30,12 @@ func wait T (e: Event T): T {
         w := newWaiter()
         for (i, b) in branches do if b.base.attempt(w, i) or cooper_load(&w.state) != waiting then break
         chosen = w.await()
+        while chosen < 0 do {
+            for (i, b) in branches do {
+                if b.base.repoll and (b.base.attempt(w, i) or cooper_load(&w.state) != waiting) then break
+            }
+            chosen = w.await()
+        }
     }
     for r in nacks do if chosen < r.from or chosen >= r.to then r.latch.release()
     return branches[chosen].result()
@@ -68,7 +74,7 @@ func withNack T (f: func(Event ()): Event T): Event T {
 # An event that commits at once with `v`.
 func always T (v: T): Event T {
     step := func(w: Waiter^, index: i64): Outcome { return commitNow(w, index) }
-    return Leaf(Base{word: nil, step: step}, func(): T { return v })
+    return Leaf(Base{word: nil, step: step, repoll: false}, func(): T { return v })
 }
 
 # An event that never commits.
@@ -85,7 +91,7 @@ func after(ms: i64): Event () {
             if w != nil then cooper_wake_at(w, index, deadline)
             return Blocked
         }
-        return Leaf(Base{word: nil, step: step}, func() {})
+        return Leaf(Base{word: nil, step: step, repoll: false}, func() {})
     })
 }
 
@@ -95,7 +101,27 @@ func doneEvent(t: Thread): Event () {
         if cooper_wake_when_done(w, index, t.id) then return Blocked
         return commitNow(w, index)
     }
-    return Leaf(Base{word: nil, step: step}, func() {})
+    return Leaf(Base{word: nil, step: step, repoll: false}, func() {})
+}
+
+# An event for input from the file descriptor `fd`, for sources such as `std.io`'s readers. `poll` runs when the
+# wait begins, and again each time `fd` has input, and must not block. It gives `None` while the event cannot
+# commit. Once it can, it calls `claim`: only if that gives `true` does it take the input and give `Some` of the
+# result. If it gives `false`, the wait has committed to another event, and `poll` leaves the input and gives `None`.
+func inputEvent T (fd: i32, poll: func(claim: func(): bool): Maybe T): Event T {
+    return Guard(func(): Event T {
+        let result: T
+        step := func(w: Waiter^, index: i64): Outcome {
+            if poll(func(): bool { return claimSelf(w) }) is Some(r) then {
+                result = r
+                commitSelf(w, index)
+                return Committed
+            }
+            if w != nil and cooper_load(&w.state) == waiting then cooper_wake_when_readable(w, fd)
+            return Blocked
+        }
+        return Leaf(Base{word: nil, step: step, repoll: true}, func(): T { return result })
+    })
 }
 
 # --- Latches ---
@@ -132,7 +158,7 @@ func channel T (capacity: i64): Channel T {
 # Sending `value`. Sending on a closed channel, or having a send waiting when it is closed, is a fatal error.
 (ch: (Channel T)^) func sendEvent(value: T): Event () {
     step := func(w: Waiter^, index: i64): Outcome { return ch.sendStep(w, index, value) }
-    return Leaf(Base{word: &ch.word, step: step}, func() {})
+    return Leaf(Base{word: &ch.word, step: step, repoll: false}, func() {})
 }
 
 # Blocks until `value` is sent: received, or placed in the channel's buffer.
@@ -145,7 +171,7 @@ func channel T (capacity: i64): Channel T {
     return Guard(func(): Event (Maybe T) {
         let result: Maybe T
         step := func(w: Waiter^, index: i64): Outcome { return ch.recvStep(w, index, &result) }
-        return Leaf(Base{word: &ch.word, step: step}, func(): Maybe T { return result })
+        return Leaf(Base{word: &ch.word, step: step, repoll: false}, func(): Maybe T { return result })
     })
 }
 

@@ -12,15 +12,32 @@ extern func cooper_blocking_open(path: ffi.CString, mode: i32): i32
 extern func cooper_blocking_close(fd: i32): i32
 extern func cooper_utf8_width(p: u8^, left: i64): u32
 extern func cooper_strerror(code: i32, buf: u8^, len: u64)
+extern func cooper_readable(fd: i32): bool
+extern func cooper_lock(word: i64^)
+extern func cooper_unlock(word: i64^)
 
 struct FileState {
     fd: i32,
     open: bool,
+    # Held from looking whether the file has input to reading it, so that another thread does not read it in
+    # between.
+    word: i64,
 }
 
 func fileOf(fd: i32): File {
-    s := FileState{fd: fd, open: true}
+    s := FileState{fd: fd, open: true, word: 0}
     return File{state: &s}
+}
+
+# The event of reading from the file descriptor `fd`, with the lock `word` held while polling: `ready` says,
+# without blocking, whether `take` can give the result now, and `take` gives it once the wait has committed to the
+# event.
+func lockedInput T (word: i64^, fd: i32, ready: func(): bool, take: func(): T): sync.Event T {
+    return sync.inputEvent(fd, func(claim: func(): bool): Maybe T {
+        cooper_lock(word)
+        defer cooper_unlock(word)
+        return if ready() and claim() then Some(take()) else None
+    })
 }
 
 # Opens `path` in `cooper_blocking_open`'s `mode`.
@@ -42,23 +59,136 @@ func counted(n: i64): Result i64 Error {
 const NEWLINE: u8 = 10
 const RETURN: u8 = 13
 
+const READ_SIZE: i64 = 4096
+
+# A reader's bytes and what it has read. A line still arriving stays in the buffer, which grows to hold it.
 struct ReaderState {
     file: File,
-    buf: u8[4096],
-    # The buffered bytes are `buf[start..end]`.
+    # The buffered bytes are `buf[start..end]`; the rest is room to read into.
+    buf: u8[],
     start: i64,
     end: i64,
+    # No newline is in `buf[start..searched]`.
+    searched: i64,
+    # A read reached the end of the file, or failed, and no call has given that yet.
+    ended: bool,
+    failed: Maybe Error,
+    # Held while polling, so that threads reading at once each get whole lines.
+    word: i64,
 }
 
-# Refills the empty buffer. It stays empty at the end of the file.
-(s: ReaderState^) func fill(): Result () Error {
-    n := match s.file.read(s.buf[..]) with {
-        Ok(n) => n
-        Err(e) => return Err(e)
+func zeros(n: i64): u8[] {
+    let bytes: u8[]
+    bytes.reserve(n)
+    for i in 0..n do bytes.push(0)
+    return bytes
+}
+
+(s: ReaderState^) func input T (ready: func(): bool, take: func(): T): sync.Event T {
+    fd := if s.file.state == nil then i32(-1) else s.file.state.fd
+    return lockedInput(&s.word, fd, ready, take)
+}
+
+# The reader's operations, each a pair: whether the operation can complete without waiting for input (reading the
+# input there is, without blocking), and completing it. Both run with the reader's lock held. A blocking call
+# completes at once when it can, which is what the event's first poll would do, without making the event.
+
+# Whether `takeLine` can give a line, the end of the file, or an error.
+(s: ReaderState^) func lineReady(): bool {
+    while s.newline() < 0 and !s.ended and s.failed is None do if !s.fill() then return false
+    return true
+}
+
+(s: ReaderState^) func takeLine(): Result (Maybe string) Error {
+    i := s.newline()
+    if i >= 0 then return Ok(Some(text(withoutReturn(s.take(i, i + 1)))))
+    if s.failed is Some(e) then {
+        s.failed = None
+        return Err(e)
     }
+    if s.start < s.end then return Ok(Some(text(s.take(s.end, s.end))))
+    s.ended = false
+    return Ok(None)
+}
+
+# Whether the end of the file, or an error, has been read.
+(s: ReaderState^) func allReady(): bool {
+    while !s.ended and s.failed is None do if !s.fill() then return false
+    return true
+}
+
+(s: ReaderState^) func takeAll(): Result string Error {
+    if s.failed is Some(e) then {
+        s.failed = None
+        return Err(e)
+    }
+    s.ended = false
+    return Ok(text(s.take(s.end, s.end)))
+}
+
+(s: ReaderState^) func bytesReady(buf: u8[]): bool {
+    return buf.length() == 0 or s.start < s.end or s.ended or s.failed is Some(_) or s.fill()
+}
+
+(s: ReaderState^) func takeBytes(buf: u8[]): Result i64 Error {
+    if s.start < s.end then {
+        n := if buf.length() < s.end - s.start then buf.length() else s.end - s.start
+        for (i, b) in s.take(s.start + n, s.start + n) do buf[i] = b
+        return Ok(n)
+    }
+    if buf.length() == 0 then return Ok(0)
+    if s.failed is Some(e) then {
+        s.failed = None
+        return Err(e)
+    }
+    s.ended = false
+    return Ok(0)
+}
+
+# Reads once into the room after the buffered bytes if the file has input, and says whether it did; reaching the
+# end of the file or failing counts.
+(s: ReaderState^) func fill(): bool {
+    f := s.file.state
+    if f == nil or !f.open then {
+        s.failed = Some(Closed)
+        return true
+    }
+    if !cooper_readable(f.fd) then return false
+    if s.start == s.end then {
+        s.start = 0
+        s.end = 0
+        s.searched = 0
+    }
+    if s.end == s.buf.length() then s.makeRoom()
+    n := cooper_blocking_read(f.fd, &s.buf[s.end], s.buf.length() - s.end)
+    if n < 0 then s.failed = Some(errorOf(-n)) else if n == 0 then s.ended = true else s.end += n
+    return true
+}
+
+# Moves the buffered bytes to the front of the buffer, or to a buffer twice the size when they fill more than half.
+(s: ReaderState^) func makeRoom() {
+    n := s.end - s.start
+    buf := if 2 * n <= s.buf.length() then s.buf else zeros(2 * s.buf.length())
+    for i in 0..n do buf[i] = s.buf[s.start + i]
+    s.buf = buf
+    s.searched -= s.start
     s.start = 0
     s.end = n
-    return Ok(())
+}
+
+# The offset of the first newline among the buffered bytes, or -1.
+(s: ReaderState^) func newline(): i64 {
+    for i in s.searched..s.end do if s.buf[i] == NEWLINE then return i
+    s.searched = s.end
+    return -1
+}
+
+# The buffered bytes up to `end`, removed from the buffer, which continues at `next`.
+(s: ReaderState^) func take(end: i64, next: i64): u8[] {
+    bytes := s.buf[s.start..end]
+    s.start = next
+    s.searched = next
+    return bytes
 }
 
 struct WriterState {
@@ -68,9 +198,8 @@ struct WriterState {
     n: i64,
 }
 
-# What `readln` and `readAll` read standard input through, one thread at a time.
+# What `readln` and `readAll` read standard input through.
 let input: Reader = reader(stdin)
-let inputLock: sync.Mutex
 
 # The errno values below are the same on Linux and macOS, the targets.
 

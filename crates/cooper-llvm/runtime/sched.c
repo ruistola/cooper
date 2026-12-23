@@ -43,11 +43,15 @@
  * M of a thread that has run for 10 ms, while other work waits, to switch at its next safe point.
  *
  * The primitives `std.sync` is built on live here too: park with a permit, atomics and lock words, timers
- * that wake a waiter record (CooperWaiter, in cooper.h), and a random source.
+ * that wake a waiter record (CooperWaiter, in cooper.h), the poller that wakes threads waiting for input, and a
+ * random source.
  */
 
 #define _DARWIN_C_SOURCE
 #define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -256,6 +260,22 @@ static struct {
     size_t count;             /* atomic (written under the lock) */
     size_t capacity;
 } watches = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+/* Syncs waiting for input from a file descriptor (see "waiting for input"). */
+typedef struct {
+    int32_t fd;
+    CooperWaiter *waiter;
+} Input;
+
+static struct {
+    pthread_mutex_t lock;
+    Input *items;
+    size_t count;             /* atomic (written under the lock) */
+    size_t capacity;
+    CooperWaiter **waking;    /* taken from `items` by the poller and not yet woken, so still scanned */
+    size_t nwaking, waking_capacity;
+    int wake[2];              /* a pipe: a new registration wakes the poller through it */
+} inputs = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static int nprocs = 1;
 static P *allp;
@@ -793,6 +813,7 @@ static void switch_in(Thread *thread) {
 static void start_sysmon(void);
 static void timers_purge(void);
 static void watches_purge(void);
+static void inputs_scan(void (*scan)(uintptr_t low, uintptr_t high));
 static pthread_once_t sysmon_once = PTHREAD_ONCE_INIT;
 
 void cooper_mark_begin(uint64_t cycle, const CooperMarkHooks *mark_hooks) {
@@ -809,6 +830,7 @@ void cooper_mark_begin(uint64_t cycle, const CooperMarkHooks *mark_hooks) {
     watches_purge();
     pthread_mutex_unlock(&watches.lock);
     if (watches.count) hooks.scan((uintptr_t)watches.items, (uintptr_t)(watches.items + watches.count));
+    inputs_scan(hooks.scan);
     /* The monitor has fractional workers run: it looks more often while marking. */
     pthread_once(&sysmon_once, start_sysmon);
     pthread_cond_signal(&sched.sysmon_wake);
@@ -1143,6 +1165,131 @@ static void finish_watched(Thread *thread) {
     }
 }
 
+/* --- waiting for input ---
+
+   A sync waiting for input from a file descriptor registers its waiter here (`std.sync`'s `inputEvent`). The
+   poller, an OS thread of its own that runs no Cooper code, waits in poll(2) on every registered descriptor and on
+   a pipe that new registrations write to. When a descriptor has input, it wakes the waiters registered for it
+   without committing them: it sets their `retry`, and their threads poll their input events again. poll(2) is
+   level-triggered, so input that arrives between a thread's last look and its registration wakes it at once. It
+   suits the few descriptors programs wait on (standard input, pipes); many sockets would want epoll or kqueue. */
+
+/* With inputs.lock held: drop the registrations of syncs that committed otherwise. */
+static void inputs_purge(void) {
+    size_t kept = 0;
+    for (size_t i = 0; i < inputs.count; i++) {
+        if (cooper_load(&inputs.items[i].waiter->state) != COOPER_SYNCED) inputs.items[kept++] = inputs.items[i];
+    }
+    STORE(&inputs.count, kept);
+}
+
+static void inputs_scan(void (*scan)(uintptr_t low, uintptr_t high)) {
+    pthread_mutex_lock(&inputs.lock);
+    inputs_purge();
+    if (inputs.count) scan((uintptr_t)inputs.items, (uintptr_t)(inputs.items + inputs.count));
+    if (inputs.nwaking) scan((uintptr_t)inputs.waking, (uintptr_t)(inputs.waking + inputs.nwaking));
+    pthread_mutex_unlock(&inputs.lock);
+}
+
+static void *grow(void *items, size_t *capacity, size_t needed, size_t size) {
+    if (needed <= *capacity) return items;
+    while (*capacity < needed) *capacity = *capacity ? 2 * *capacity : 16;
+    items = realloc(items, *capacity * size);
+    if (!items) cooper_panic("out of memory");
+    return items;
+}
+
+static void *poller(void *arg) {
+    (void)arg;
+    struct pollfd *fds = NULL;
+    size_t fds_capacity = 0;
+    for (;;) {
+        pthread_mutex_lock(&inputs.lock);
+        inputs_purge();
+        fds = grow(fds, &fds_capacity, inputs.count + 1, sizeof *fds);
+        nfds_t n = 0;
+        fds[n++] = (struct pollfd){.fd = inputs.wake[0], .events = POLLIN};
+        for (size_t i = 0; i < inputs.count; i++) {
+            nfds_t j = 1;
+            while (j < n && fds[j].fd != inputs.items[i].fd) j++;
+            if (j == n) fds[n++] = (struct pollfd){.fd = inputs.items[i].fd, .events = POLLIN};
+        }
+        pthread_mutex_unlock(&inputs.lock);
+        if (poll(fds, n, -1) < 0) continue;
+        if (fds[0].revents) {
+            char drain[64];
+            while (read(inputs.wake[0], drain, sizeof drain) > 0) {
+            }
+        }
+        /* Any event counts as input: an end of file (POLLHUP), an error, or a descriptor poll(2) cannot watch
+           (POLLNVAL) is for the read that follows to report. */
+        pthread_mutex_lock(&inputs.lock);
+        size_t kept = 0;
+        for (size_t i = 0; i < inputs.count; i++) {
+            Input input = inputs.items[i];
+            nfds_t j = 1;
+            while (j < n && fds[j].fd != input.fd) j++;
+            if (j < n && fds[j].revents) {
+                inputs.waking = grow(inputs.waking, &inputs.waking_capacity, inputs.nwaking + 1, sizeof *inputs.waking);
+                inputs.waking[inputs.nwaking++] = input.waiter;
+            } else {
+                inputs.items[kept++] = input;
+            }
+        }
+        STORE(&inputs.count, kept);
+        pthread_mutex_unlock(&inputs.lock);
+        /* Readied without the lock, which a thread taking sched.lock first may want (stopm). The waiters stay in
+           `waking`, scanned, until then. */
+        for (size_t i = 0; i < inputs.nwaking; i++) {
+            CooperWaiter *waiter = inputs.waking[i];
+            if (cooper_load(&waiter->state) == COOPER_SYNCED) continue;
+            STORE(&waiter->retry, 1);
+            cooper_ready(waiter->owner);
+        }
+        pthread_mutex_lock(&inputs.lock);
+        inputs.nwaking = 0;
+        pthread_mutex_unlock(&inputs.lock);
+    }
+    return NULL;
+}
+
+static void start_poller(void) {
+    if (pipe(inputs.wake) != 0) cooper_panic("cannot make the poller's pipe");
+    for (int i = 0; i < 2; i++) {
+        fcntl(inputs.wake[i], F_SETFL, fcntl(inputs.wake[i], F_GETFL) | O_NONBLOCK);
+        fcntl(inputs.wake[i], F_SETFD, FD_CLOEXEC);
+    }
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t os_thread;
+    if (pthread_create(&os_thread, &attr, poller, NULL) != 0) cooper_panic("cannot start an OS thread");
+    pthread_attr_destroy(&attr);
+}
+
+static pthread_once_t poller_once = PTHREAD_ONCE_INIT;
+
+void cooper_wake_when_readable(CooperWaiter *waiter, int32_t fd) {
+    pthread_once(&poller_once, start_poller);
+    pthread_mutex_lock(&inputs.lock);
+    inputs_purge();
+    inputs.items = grow(inputs.items, &inputs.capacity, inputs.count + 1, sizeof *inputs.items);
+    inputs.items[inputs.count] = (Input){.fd = fd, .waiter = waiter};
+    STORE(&inputs.count, inputs.count + 1);
+    /* The registrations were scanned when marking began. */
+    if (LOAD(&scan_cycle)) hooks.scan((uintptr_t)&waiter, (uintptr_t)(&waiter + 1));
+    pthread_mutex_unlock(&inputs.lock);
+    if (write(inputs.wake[1], "", 1) < 0 && errno != EAGAIN) cooper_panic("cannot wake the poller");
+}
+
+bool cooper_readable(int32_t fd) {
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    int n;
+    while ((n = poll(&p, 1, 0)) < 0 && errno == EINTR) {
+    }
+    return n != 0;
+}
+
 /* --- the scheduler --- */
 
 /* Sleep until handed a P. The last M to sleep with nothing left to wake it finds a deadlock. */
@@ -1163,7 +1310,7 @@ static void stopm(M *m) {
             continue;
         }
         if (sched.npidle == nprocs && !sched.global_count && !sched.gcwaiting && !LOAD(&sched.nincall) &&
-            !LOAD(&foreign_callbacks)) {
+            !LOAD(&foreign_callbacks) && !LOAD(&inputs.count)) {
             timers_purge();
             if (!sched.timer_count) cooper_panic("all threads are blocked: deadlock");
         }
@@ -1599,11 +1746,15 @@ void cooper_ready(void *handle) {
     for (;;) {
         int64_t state = LOAD(&thread->state);
         switch (state & STATE_MASK) {
-        case PARKED:
+        case PARKED: {
             if (!cooper_cas(&thread->state, state, RUNNABLE)) continue;
-            runq_put(get_m()->p, thread, true);
+            M *m = get_m();
+            /* The poller is no M. */
+            if (m && m->p) runq_put(m->p, thread, true);
+            else global_put(thread);
             wakep();
             return;
+        }
         case PARKING:
             /* Its scheduler finds the state changed and queues the thread. */
             if (!cooper_cas(&thread->state, state, RUNNABLE)) continue;
@@ -1990,6 +2141,10 @@ void cooper_scan_threads(void (*scan)(void *context, uintptr_t low, uintptr_t hi
         watches_purge();
         pthread_mutex_unlock(&watches.lock);
         if (watches.count) scan(context, (uintptr_t)watches.items, (uintptr_t)(watches.items + watches.count));
+        pthread_mutex_lock(&inputs.lock);
+        if (inputs.count) scan(context, (uintptr_t)inputs.items, (uintptr_t)(inputs.items + inputs.count));
+        if (inputs.nwaking) scan(context, (uintptr_t)inputs.waking, (uintptr_t)(inputs.waking + inputs.nwaking));
+        pthread_mutex_unlock(&inputs.lock);
     }
     for (Thread *thread = LOAD(&all_threads); thread; thread = thread->all_next) {
         seen = LOAD(&thread->scanned);

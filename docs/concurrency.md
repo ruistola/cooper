@@ -59,6 +59,7 @@ combine them, which Go's `select` cannot.
 | `withNack(f)` | as `guard`, and `f` gets an event that commits if the wait chooses something else |
 | `after(ms)` | commits `ms` after the wait begins |
 | `doneEvent(t)` | commits when thread `t` finishes |
+| `inputEvent(fd, poll)` | input from a file descriptor; the building block of `std.io`'s read events ([Reads as events](./io.md#reads-as-events)) |
 | `always(v)`, `never()` | commits at once; never commits |
 
 ```

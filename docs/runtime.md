@@ -34,7 +34,8 @@ Safe points are polls at function entries and loop back edges.
 
 Go's G-M-P structure: `COOPER_THREADS` processors (Ps), each with a run queue, run by OS threads (Ms) with work
 stealing. A monitor thread preempts long-running threads at safe points and hands the processor of a thread blocked
-in C to another OS thread.
+in C to another OS thread. A poller thread waits in `poll(2)` for input on the descriptors that threads wait to read
+([Reads as events](./io.md#reads-as-events)), and wakes those threads to read it.
 
 Stacks differ from Go's: each thread has a fixed virtual reservation, committed lazily by the OS, instead of a small
 stack grown by copying. This keeps pointers into stacks stable and C calls cheap, at the cost of at least one page

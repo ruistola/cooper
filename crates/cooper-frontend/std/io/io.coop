@@ -1,6 +1,10 @@
 # The standard `io` module: standard input and output, over the system calls `read` and
 # `write`.
 #
+# Every read is also a `std.sync` event (`readEvent`, `readlnEvent`, ...), which a thread can wait for
+# together with others, such as its group being cancelled or a deadline; the plain form (`read`) waits for
+# it alone. A thread waiting for input does not hold an OS thread.
+#
 # A call with a template (`println("x is {}", x)`) is the compiler's: it fills the template's
 # holes and passes the finished text to `print` or `println`.
 #
@@ -61,12 +65,20 @@ func create(path: string): Result File Error {
 # Reads at most `buf.length()` bytes into `buf` with one system call, giving the number read:
 # 0 at the end of the file, and otherwise at least 1 unless `buf` is empty.
 (f: File) func read(buf: u8[]): Result i64 Error {
-    fd := match f.fd() with {
-        Ok(fd) => fd
-        Err(e) => return Err(e)
-    }
-    if buf.length() == 0 then return Ok(0)
-    return counted(cooper_blocking_read(fd, &buf[0], buf.length()))
+    return sync.wait(f.readEvent(buf))
+}
+
+# Reading as `read` does, once the file has input.
+(f: File) func readEvent(buf: u8[]): sync.Event (Result i64 Error) {
+    s := f.state
+    if s == nil then return sync.always(Err(Closed))
+    return lockedInput(&s.word, s.fd, func(): bool {
+        return buf.length() == 0 or !s.open or cooper_readable(s.fd)
+    }, func(): Result i64 Error {
+        if !s.open then return Err(Closed)
+        if buf.length() == 0 then return Ok(0)
+        return counted(cooper_blocking_read(s.fd, &buf[0], buf.length()))
+    })
 }
 
 # Writes all of `s`.
@@ -126,15 +138,14 @@ func writeFile(path: string, s: string): Result () Error {
 }
 
 # A buffered reader of a file, which reads in large blocks however little each call takes.
-# Copies share the buffer. A reader is not safe for use by several threads at once.
+# Copies share the buffer. Threads reading at once each get whole lines.
 struct Reader {
     state: ReaderState^,
 }
 
 # A buffered reader of `f`.
 func reader(f: File): Reader {
-    let s: ReaderState
-    s.file = f
+    s := ReaderState{file: f, buf: zeros(READ_SIZE), start: 0, end: 0, searched: 0, ended: false, failed: None, word: 0}
     return Reader{state: &s}
 }
 
@@ -142,69 +153,86 @@ func reader(f: File): Reader {
 # last line without a line ending is a line.
 (r: Reader) func readln(): Result (Maybe string) Error {
     s := r.state
-    # Only a line that continues past the buffered bytes is collected here.
-    let line: u8[]
-    while true do {
-        if s.start == s.end then {
-            if s.fill() is Err(e) then return Err(e)
-            if s.end == 0 then return Ok(if line.length() == 0 then None else Some(text(line)))
-        }
-        for i in s.start..s.end do {
-            if s.buf[i] == NEWLINE then {
-                rest := s.buf[s.start..i]
-                s.start = i + 1
-                if line.length() == 0 then return Ok(Some(text(withoutReturn(rest))))
-                for b in rest do line.push(b)
-                return Ok(Some(text(withoutReturn(line))))
-            }
-        }
-        for b in s.buf[s.start..s.end] do line.push(b)
-        s.start = s.end
+    if s == nil then return Err(Closed)
+    cooper_lock(&s.word)
+    if s.lineReady() then {
+        line := s.takeLine()
+        cooper_unlock(&s.word)
+        return line
     }
-    return Ok(None)
+    cooper_unlock(&s.word)
+    return sync.wait(r.readlnEvent())
+}
+
+# Reading the next line, as `readln` does, once it has arrived whole.
+(r: Reader) func readlnEvent(): sync.Event (Result (Maybe string) Error) {
+    s := r.state
+    if s == nil then return sync.always(Err(Closed))
+    return s.input(func(): bool { return s.lineReady() }, func(): Result (Maybe string) Error { return s.takeLine() })
 }
 
 # The rest of the file.
 (r: Reader) func readAll(): Result string Error {
     s := r.state
-    let bytes: u8[]
-    while true do {
-        for i in s.start..s.end do bytes.push(s.buf[i])
-        s.start = s.end
-        if s.fill() is Err(e) then return Err(e)
-        if s.end == 0 then return Ok(text(bytes))
+    if s == nil then return Err(Closed)
+    cooper_lock(&s.word)
+    if s.allReady() then {
+        all := s.takeAll()
+        cooper_unlock(&s.word)
+        return all
     }
-    return Ok("")
+    cooper_unlock(&s.word)
+    return sync.wait(r.readAllEvent())
+}
+
+# Reading the rest of the file, as `readAll` does, once its end has been read.
+(r: Reader) func readAllEvent(): sync.Event (Result string Error) {
+    s := r.state
+    if s == nil then return sync.always(Err(Closed))
+    return s.input(func(): bool { return s.allReady() }, func(): Result string Error { return s.takeAll() })
 }
 
 # Reads at most `buf.length()` bytes into `buf`, giving the number read: 0 at the end of the
 # file, and otherwise at least 1 unless `buf` is empty.
 (r: Reader) func read(buf: u8[]): Result i64 Error {
     s := r.state
-    if buf.length() == 0 then return Ok(0)
-    if s.start == s.end then {
-        if buf.length() >= s.buf.length() then return s.file.read(buf)
-        if s.fill() is Err(e) then return Err(e)
+    if s == nil then return Err(Closed)
+    cooper_lock(&s.word)
+    if s.bytesReady(buf) then {
+        n := s.takeBytes(buf)
+        cooper_unlock(&s.word)
+        return n
     }
-    n := if buf.length() < s.end - s.start then buf.length() else s.end - s.start
-    for i in 0..n do buf[i] = s.buf[s.start + i]
-    s.start += n
-    return Ok(n)
+    cooper_unlock(&s.word)
+    return sync.wait(r.readEvent(buf))
+}
+
+# Reading as `read` does, once the reader has bytes or the file has input.
+(r: Reader) func readEvent(buf: u8[]): sync.Event (Result i64 Error) {
+    s := r.state
+    if s == nil then return sync.always(Err(Closed))
+    return s.input(func(): bool { return s.bytesReady(buf) }, func(): Result i64 Error { return s.takeBytes(buf) })
 }
 
 # The next line of standard input, as `Reader.readln` gives it. Threads reading at once each get
 # whole lines.
 func readln(): Result (Maybe string) Error {
-    inputLock.lock()
-    defer inputLock.unlock()
     return input.readln()
+}
+
+# Reading the next line of standard input, as `readln` does.
+func readlnEvent(): sync.Event (Result (Maybe string) Error) {
+    return input.readlnEvent()
 }
 
 # The rest of standard input.
 func readAll(): Result string Error {
-    inputLock.lock()
-    defer inputLock.unlock()
     return input.readAll()
+}
+
+# Reading the rest of standard input, as `readAll` does.
+func readAllEvent(): sync.Event (Result string Error) {
+    return input.readAllEvent()
 }
 
 # A buffered writer to a file, which writes in large blocks however little each call gives it.

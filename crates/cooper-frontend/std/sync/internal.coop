@@ -11,6 +11,7 @@ extern func cooper_fail(message: u8^)
 extern func cooper_now(): i64
 extern func cooper_wake_at(waiter: Waiter^, index: i64, deadline: i64)
 extern func cooper_wake_when_done(waiter: Waiter^, index: i64, id: i64): bool
+extern func cooper_wake_when_readable(waiter: Waiter^, fd: i32)
 extern func cooper_cas(word: i64^, old: i64, new: i64): bool
 extern func cooper_load(word: i64^): i64
 extern func cooper_store(word: i64^, value: i64)
@@ -27,6 +28,11 @@ extern func cooper_random(n: i64): i64
 # then publishes the event's index in `chosen`, which the waiting thread watches. A thread that matches its
 # own offer against a peer's claims its own waiter first (CLAIMED), so that two threads matching each other
 # through different sources cannot both commit.
+#
+# An input source cannot commit a waiter from outside: whether its event can commit depends on what the syncing
+# thread reads (a whole line, not just some input). So the runtime only sets the waiter's `retry` when the input
+# arrives, and the syncing thread polls its input events again, committing one if it now can. Racket's `sync`
+# re-polls its events in the same way.
 
 let waiting: i64 = 0
 let claimed: i64 = 1
@@ -36,16 +42,21 @@ struct Waiter {
     state: i64,
     chosen: i64,
     owner: u8^,
+    retry: i64,
 }
 
 func newWaiter(): Waiter^ {
-    w := Waiter{state: waiting, chosen: -1, owner: cooper_current_thread()}
+    w := Waiter{state: waiting, chosen: -1, owner: cooper_current_thread(), retry: 0}
     return &w
 }
 
-# Blocks until the waiter is committed, and gives the index of its event.
+# Blocks until the waiter is committed, and gives the index of its event, or -1 when an input source asks for
+# its events to be polled again.
 (w: Waiter^) func await(): i64 {
-    while cooper_load(&w.chosen) < 0 do cooper_park()
+    while cooper_load(&w.chosen) < 0 do {
+        if cooper_cas(&w.retry, 1, 0) then return -1
+        cooper_park()
+    }
     return w.chosen
 }
 
@@ -174,10 +185,12 @@ enum Outcome {
 # An event at a source, erasing the type of its result. `step` runs under the source's lock `word` (nil for
 # an event without one). Given no waiter it commits now if it can; given the syncing thread's waiter it can
 # also commit by matching a waiting peer, and otherwise leaves an offer at the source. `Blocked` also covers
-# finding the waiter committed by something else.
+# finding the waiter committed by something else. An input event's step is run again whenever the waiter is
+# asked to retry (`repoll`).
 struct Base {
     word: i64^,
     step: func(w: Waiter^, index: i64): Outcome,
+    repoll: bool,
 }
 
 (b: Base) func attempt(w: Waiter^, index: i64): bool {
@@ -236,7 +249,7 @@ func condition(word: i64^, holds: func(): bool, waiters: (Queue ())^): Event () 
         if w != nil then waiters.push(w, index, ())
         return Blocked
     }
-    return Leaf(Base{word: word, step: step}, func() {})
+    return Leaf(Base{word: word, step: step, repoll: false}, func() {})
 }
 
 # A one-shot broadcast: once released, it stays released, and everything waiting for it proceeds.

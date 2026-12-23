@@ -1,12 +1,14 @@
 # exit: 0
 # stdout: [(1, 2), (3, 4)]
 # stdout: [[#1, #2], [#3]] []
+# stdout: grid: [[#1, #2], [#3]], Point{x: 1, y: 2}
 # stdout: "a\"b\\c\nd\té" ["a\"b\\c\nd\té"]
 # stdout: 3.14 2 -1 0.33333333333333331483
 # stdout: |  ab|äb  |long text|
 use {
     std.io,
     std.fmt,
+    std.strings,
 }
 
 struct Point {
@@ -24,6 +26,17 @@ func main() {
     let none: i32[]
     nested := fmt.list(grid, func(row) { return fmt.list(row, func(n) { return "#{n}" }) })
     io.println("{nested} {fmt.list(none, func(n) { return string(n) })}")
+
+    # Text written to a builder goes into it directly, interpolated or formatted, without a
+    # string of its own.
+    let sb: strings.Builder
+    sb.write("grid: ")
+    fmt.writeList(&sb, grid, func(sb, row) {
+        fmt.writeList(sb, row, func(sb, n) { sb.write("#{n}") })
+    })
+    sb.write(", ")
+    sb.write(string(Point{x: 1, y: 2}))
+    io.println(sb.build())
 
     # `quote` writes a string as it appears inside a formatted value.
     s := "a\"b\\c\nd\té"

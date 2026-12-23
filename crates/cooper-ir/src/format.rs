@@ -15,7 +15,9 @@
 //!
 //! An interpolated string appends its pieces to the same buffer, so that only its result
 //! and the pieces that need the buffer for themselves allocate, and its literal pieces
-//! are folded into the text at compile time.
+//! are folded into the text at compile time. Formatted text appended to a `u8[]` with
+//! `pushString`, or written to a `strings.Builder`, is copied from the buffer without
+//! becoming a string first: `sb.write("{k}: {v}")` allocates nothing but the growth of `sb`.
 
 use super::*;
 
@@ -77,6 +79,23 @@ impl Formatters<'_> {
             } => {
                 let pieces = std::mem::take(args);
                 *expr = self.interpolate(pieces, file, span);
+            }
+            IrExprKind::Intrinsic { op: Intrinsic::ArrayPushString, args } if is_taken(&args[1]) => {
+                view_buffer(&mut args[1]);
+                *expr = released(std::mem::replace(expr, unit(span)));
+            }
+            IrExprKind::Call { callee, args } if is_builder_write(callee) && is_taken(&args[0]) => {
+                view_buffer(&mut args[0]);
+                let IrExprKind::Method { receiver, .. } = std::mem::replace(&mut callee.kind, IrExprKind::Unit) else {
+                    unreachable!("a method call's callee")
+                };
+                let bytes = IrExpr {
+                    kind: IrExprKind::Field { target: receiver, name: "bytes".to_string() },
+                    ty: Type::Array(Box::new(Type::Primitive("u8".to_string()))),
+                    span,
+                };
+                let text = args.pop().expect("write takes a string");
+                *expr = released(intrinsic(Intrinsic::ArrayPushString, vec![bytes, text], Type::Unit, span));
             }
             _ => {}
         }
@@ -430,6 +449,40 @@ impl Formatters<'_> {
             append(Intrinsic::FormatReference, value),
         ]
     }
+}
+
+/// Whether `callee` is `strings.Builder`'s `write` bound to its receiver.
+fn is_builder_write(callee: &IrExpr) -> bool {
+    matches!(&callee.kind, IrExprKind::Method { item: Callable::Method { receiver, name }, .. }
+        if receiver.module == "std.strings" && receiver.name == "Builder" && name == "write")
+}
+
+/// Whether `text` is formatted text taken from the formatting buffer as a string: a block
+/// whose result is, after any blocks it nests in.
+fn is_taken(text: &IrExpr) -> bool {
+    match &text.kind {
+        IrExprKind::Block { result, .. } => is_taken(result),
+        IrExprKind::Intrinsic { op, .. } => *op == Intrinsic::FormatTake,
+        _ => false,
+    }
+}
+
+/// Make `text`, [taken](is_taken) from the formatting buffer, a view of the buffer instead,
+/// for appending to a `u8[]` (a `strings.Builder`'s bytes) without making a string of it
+/// first. The append must be [`released`].
+fn view_buffer(text: &mut IrExpr) {
+    match &mut text.kind {
+        IrExprKind::Block { result, .. } => view_buffer(result),
+        IrExprKind::Intrinsic { op, .. } => *op = Intrinsic::FormatView,
+        _ => unreachable!("text taken from the formatting buffer"),
+    }
+}
+
+/// `append`, a `pushString` of a [view](view_buffer) of the formatting buffer, followed by
+/// the end of the formatting.
+fn released(append: IrExpr) -> IrExpr {
+    let span = append.span;
+    block(vec![expr_stmt(append)], intrinsic(Intrinsic::FormatRelease, Vec::new(), Type::Unit, span))
 }
 
 /// A statement appending through the formatting intrinsic `op` with the one argument

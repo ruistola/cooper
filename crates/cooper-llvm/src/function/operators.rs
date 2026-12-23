@@ -496,10 +496,11 @@ impl Emitter<'_, '_> {
     pub(super) fn formatting(&mut self, op: Intrinsic, args: &[IrExpr], span: Span) -> Result<Option<Value>, CodegenError> {
         let string = Type::Primitive("string".to_string());
         match op {
-            Intrinsic::FormatBegin | Intrinsic::FormatPrint | Intrinsic::FormatLeave => {
+            Intrinsic::FormatBegin | Intrinsic::FormatPrint | Intrinsic::FormatLeave | Intrinsic::FormatRelease => {
                 let name = match op {
                     Intrinsic::FormatBegin => "cooper_format_begin",
                     Intrinsic::FormatPrint => "cooper_format_print",
+                    Intrinsic::FormatRelease => "cooper_format_release",
                     _ => "cooper_format_leave",
                 };
                 self.module.declare(&format!("declare void @{name}()"));
@@ -528,6 +529,12 @@ impl Emitter<'_, '_> {
                 let out = self.slot(None, &string, span)?;
                 let local = self.local_flag(Storage::Built(span));
                 self.inst(&format!("call void @cooper_format_take(ptr {}, i32 {local})", out.ptr));
+                Ok(self.load(&out))
+            }
+            Intrinsic::FormatView => {
+                self.module.declare("declare void @cooper_format_view(ptr)");
+                let out = self.slot(None, &string, span)?;
+                self.inst(&format!("call void @cooper_format_view(ptr {})", out.ptr));
                 Ok(self.load(&out))
             }
             Intrinsic::FormatText | Intrinsic::FormatQuoted => {

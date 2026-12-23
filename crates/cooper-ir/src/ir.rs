@@ -463,6 +463,11 @@ pub enum Intrinsic {
     FormatPrint,
     /// The formatting buffer's text, as a string. Args: `[]`.
     FormatTake,
+    /// The formatting buffer's text, as a string that is only valid until the formatting
+    /// ends with `FormatRelease`, for `pushString` to copy. Args: `[]`.
+    FormatView,
+    /// End the formatting whose text `FormatView` gave. Args: `[]`.
+    FormatRelease,
     /// Append a string to the formatting buffer. Args: `[string]`.
     FormatText,
     /// Append a string as a quoted literal, with `"`, `\`, and control characters

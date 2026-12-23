@@ -152,6 +152,8 @@ impl Emitter<'_, '_> {
                 | Intrinsic::FormatLabel
                 | Intrinsic::FormatReference
                 | Intrinsic::FormatTake
+                | Intrinsic::FormatView
+                | Intrinsic::FormatRelease
                 | Intrinsic::FormatText
                 | Intrinsic::FormatQuoted
                 | Intrinsic::FormatScalar
@@ -212,6 +214,8 @@ impl Emitter<'_, '_> {
             | Intrinsic::FormatLabel
             | Intrinsic::FormatReference
             | Intrinsic::FormatTake
+            | Intrinsic::FormatView
+            | Intrinsic::FormatRelease
             | Intrinsic::FormatText
             | Intrinsic::FormatQuoted
             | Intrinsic::FormatScalar

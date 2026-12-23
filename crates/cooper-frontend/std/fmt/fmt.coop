@@ -18,7 +18,25 @@ func format(template: string): string {
 # The elements as `show` gives them, in brackets as an array formats: `[a, b]`. Lists nest
 # through `show`: `list(rows, func(row) { return list(row, showCell) })`.
 func list T (xs: T[], show: func(T): string): string {
-    return "[" + strings.join(xs.map(show), ", ") + "]"
+    let sb: strings.Builder
+    sb.write("[")
+    for (i, x) in xs do {
+        if i > 0 then sb.write(", ")
+        sb.write(show(x))
+    }
+    sb.write("]")
+    return sb.build()
+}
+
+# Writes the elements to `sb` as `list` gives them, each as `show` writes it, without a string
+# per element: `writeList(sb, points, func(sb, p) { sb.write("({p.x}, {p.y})") })`.
+func writeList T (sb: strings.Builder^, xs: T[], show: func(strings.Builder^, T)) {
+    sb.write("[")
+    for (i, x) in xs do {
+        if i > 0 then sb.write(", ")
+        show(sb, x)
+    }
+    sb.write("]")
 }
 
 # `s` quoted as a string inside a formatted value is: in double quotes, with `"` and `\`

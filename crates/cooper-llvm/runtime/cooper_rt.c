@@ -277,8 +277,8 @@ typedef struct {
 } FormatEntry;
 
 /* Per-M state: a formatting runs on one M start to end, holding it (cooper_acquire_m) from
-   cooper_format_begin to cooper_format_take. One thread-local variable, so that each function
-   looks up the thread's state once. */
+   cooper_format_begin to cooper_format_take or cooper_format_release. One thread-local
+   variable, so that each function looks up the thread's state once. */
 static _Thread_local struct {
     FormatEntry *entries;
     uint64_t capacity;
@@ -344,6 +344,16 @@ void cooper_format_take(CooperString *out, int32_t local) {
     if (format.len) memcpy(data, format.text, format.len);
     out->data = data;
     out->len = format.len;
+    cooper_release_m();
+}
+
+/* The formatted text in place, for copying out before cooper_format_release. */
+void cooper_format_view(CooperString *out) {
+    out->data = format.text;
+    out->len = format.len;
+}
+
+void cooper_format_release(void) {
     cooper_release_m();
 }
 

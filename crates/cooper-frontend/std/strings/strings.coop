@@ -3,6 +3,8 @@
 # valid UTF-8 text in valid UTF-8 text always starts on a char boundary. Case mapping is
 # ASCII only, and named so.
 
+# Appends `s`. The compiler appends formatted text (`b.write("{x}")`, `b.write(string(x))`) to
+# `bytes` itself, without making `s`.
 (b: Builder^) func write(s: string) {
     b.bytes.pushString(s)
 }

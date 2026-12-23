@@ -169,3 +169,8 @@ has a plain function for it, and `fmt.list(xs, show)` and `fmt.quote(s)` help ma
 
 A target reached twice (a cycle or sharing) is labelled: `#1=&Node{value: 1, next: #1}`. Pointers nest at most 64
 deep (`...` beyond). Addresses are never shown.
+
+Text built from many pieces goes into a `strings.Builder`. An interpolated string or a `string(x)` written to one,
+`sb.write("{key}: {value}\n")`, is formatted into it directly, without a string of its own (and so is one appended
+to a `u8[]` with `pushString`). `fmt.writeList(sb, xs, show)` is `fmt.list` writing into a builder, with a `show` that
+writes each element into it too.

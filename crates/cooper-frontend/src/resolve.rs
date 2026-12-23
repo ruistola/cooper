@@ -931,7 +931,11 @@ fn resolve_func_decl(globals: &mut Globals, diags: &mut Vec<Diagnostic>, func: &
         None => return,
     };
     // A built-in type takes methods in its home module only.
-    let (id, receiver_struct) = if let Some(owner) = crate::stdlib::builtin_owner(&recv_type) {
+    let pointee = match &recv_type {
+        Type::Pointer(inner) => inner.as_ref(),
+        ty => ty,
+    };
+    let (id, receiver_struct) = if let Some(owner) = crate::stdlib::builtin_owner(pointee) {
         if crate::stdlib::home(&owner.name) != Some(globals.module.as_str()) {
             diags.push(Diagnostic::error(
                 receiver.span,
@@ -943,7 +947,7 @@ fn resolve_func_decl(globals: &mut Globals, diags: &mut Vec<Diagnostic>, func: &
             diags.push(Diagnostic::error(func.span, format!("{} is a built-in method of {recv_type}", func.name)));
             return;
         }
-        (owner, recv_type.clone())
+        (owner, pointee.clone())
     } else if let Some(receiver_struct @ Type::Struct { id, .. }) = underlying_struct(&recv_type) {
         (id.clone(), receiver_struct.clone())
     } else {

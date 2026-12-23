@@ -6,6 +6,7 @@
 # stdout: [2, 9, 1, 8, 3, 5]
 # stdout: true 0 100
 # stdout: p0 p3 p39 p1 p38
+# stdout: 1 0 [7, 2, 4, 5]
 # stdout: H,true,true,false,1 7,true,false,true,1 é,false,false,false,2 😀,false,false,false,4
 use {
     std.io,
@@ -40,6 +41,14 @@ func main() {
     for i in 0..40 do people.push(Person{name: "p{i}", group: i32(i % 3)})
     people.sortBy(func(a, b) { return a.group < b.group })
     io.println("{people[0].name} {people[1].name} {people[13].name} {people[14].name} {people[39].name}")
+
+    ys := [1, 2, 3, 4, 5, 6]
+    ys.insert(0, 0)
+    ys.insert(7, 7)
+    first := ys.remove(1)
+    swapped := ys.swapRemove(0)
+    ys.removeWhere(func(y) { return y % 3 == 0 })
+    io.println("{first} {swapped} {ys}")
 
     chars := ""
     for r in "H7é😀" do {

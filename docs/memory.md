@@ -24,6 +24,9 @@ xs.push(9)                     # grows xs; returns the element
   stop the program. The checked forms return a `Maybe` instead: `xs.get(i)` and `xs.slice(lo, hi)`, for indices the
   program has not already checked, such as ones from input.
 * Slices: `xs[lo..hi]`, `xs[lo..=hi]`, `xs[lo..]`, `xs[..hi]`, `xs[..]`.
+* `xs.insert(i, x)`, `xs.remove(i)`, `xs.swapRemove(i)`, and `xs.removeWhere(p)` change the length in place, as `push`
+  does. Removal shifts elements within the shared storage and zeroes the vacated slots, so other copies see both. It
+  leaves no spare capacity, since other copies may still hold the vacated slots, so the next `push` moves the array.
 * `push` and `reserve` change only the array they are called on. A function that takes `T[]` can write the caller's
   elements; one that grows the caller's array takes `T[]^` or returns the array.
 * Growing never overwrites another copy's elements. A slice's capacity is its length, so growing a slice always

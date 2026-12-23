@@ -15,3 +15,10 @@ func merge T (from: T[], to: T[], lo: i64, mid: i64, hi: i64, less: func(T, T): 
         }
     }
 }
+
+# Ends the array at length `n`, zeroing the slots past it.
+(xs: T[]^) func shrink(n: i64) {
+    let zero: T
+    for i in n..xs.length() do xs[i] = zero
+    xs^ = xs[..n]
+}

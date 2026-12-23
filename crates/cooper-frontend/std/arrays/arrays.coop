@@ -1,4 +1,9 @@
 # The standard `arrays` module: methods of the dynamic arrays, in scope everywhere.
+#
+# The methods that remove elements shift the rest within the shared storage, as element writes do,
+# and zero the slots they vacate, so that those do not keep values alive. The array then ends at its
+# new length, without spare capacity, since other copies may still hold the vacated slots: the next
+# `push` moves it.
 
 # The element at index `i`, or `None` when `xs[i]` would be out of range.
 (xs: T[]) func get(i: i64): Maybe T {
@@ -62,6 +67,48 @@
     result := initial
     for x in xs do result = f(result, x)
     return result
+}
+
+# Inserts `x` at index `i`, from 0 to `xs.length()`, moving the elements from `i` on up by one.
+(xs: T[]^) func insert(i: i64, x: T) {
+    xs.push(x)
+    j := xs.length() - 1
+    while j > i do {
+        xs[j] = xs[j - 1]
+        j -= 1
+    }
+    xs[i] = x
+}
+
+# Removes and gives the element at index `i`, moving the elements after it down by one.
+(xs: T[]^) func remove(i: i64): T {
+    x := xs[i]
+    last := xs.length() - 1
+    for j in i..last do xs[j] = xs[j + 1]
+    xs.shrink(last)
+    return x
+}
+
+# Removes and gives the element at index `i`, moving the last element into its place: unlike
+# `remove`, it does not keep the order, and takes constant time.
+(xs: T[]^) func swapRemove(i: i64): T {
+    x := xs[i]
+    last := xs.length() - 1
+    xs[i] = xs[last]
+    xs.shrink(last)
+    return x
+}
+
+# Removes the elements for which `p` holds, keeping the order of the rest. `p` is called once
+# for each element, in order. A `for` loop iterates over a copy of the array taken at its start,
+# so this is the way to remove the elements a loop would find.
+(xs: T[]^) func removeWhere(p: func(T): bool) {
+    kept := 0
+    for x in xs do if !p(x) then {
+        xs[kept] = x
+        kept += 1
+    }
+    if kept < xs.length() then xs.shrink(kept)
 }
 
 # Reverses the order of the elements in place.

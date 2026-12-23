@@ -85,7 +85,7 @@ modules are part of every program, so the methods need no `use`.
 | Type | Methods in |
 |---|---|
 | `string` | `crates/cooper-frontend/std/strings/strings.coop` (`slice`, `floor`, `contains`, `split`, `trim`, `parseInt`, …; `strings.Builder`, `strings.join`) |
-| `T[]` | `crates/cooper-frontend/std/arrays/arrays.coop` (`get`, `slice`, `map`, `filter`, `reduce`, `sort`, …) |
+| `T[]` | `crates/cooper-frontend/std/arrays/arrays.coop` (`get`, `slice`, `map`, `filter`, `reduce`, `sort`, `insert`, `remove`, …) |
 | `char` | `crates/cooper-frontend/std/chars/chars.coop` (`isAsciiDigit`, `toAsciiUpper`, …) |
 | numeric types | `crates/cooper-frontend/std/math/math.coop` (checked conversions `toU8`, …) |
 

@@ -1,9 +1,108 @@
 #private
 
+use {
+    std.ffi,
+    std.sync,
+}
+
 extern func write(fd: i32, buf: u8^, count: u64): i64
 extern func fflush(stream: u8^): i32
 extern func cooper_lock(word: i64^)
 extern func cooper_unlock(word: i64^)
+extern func cooper_blocking_read(fd: i32, buf: u8^, count: i64): i64
+extern func cooper_utf8_width(p: u8^, left: i64): u32
+extern func strerror(code: i32): ffi.CString
+
+struct FileState {
+    fd: i32,
+    open: bool,
+}
+
+func fileOf(fd: i32): File {
+    s := FileState{fd: fd, open: true}
+    return File{state: &s}
+}
+
+const NEWLINE: u8 = 10
+const RETURN: u8 = 13
+
+struct ReaderState {
+    file: File,
+    buf: u8[4096],
+    # The buffered bytes are `buf[start..end]`.
+    start: i64,
+    end: i64,
+}
+
+# Refills the empty buffer. It stays empty at the end of the file.
+(s: ReaderState^) func fill(): Result () Error {
+    n := match s.file.read(s.buf[..]) with {
+        Ok(n) => n
+        Err(e) => return Err(e)
+    }
+    s.start = 0
+    s.end = n
+    return Ok(())
+}
+
+# What `readln` and `readAll` read standard input through, one thread at a time.
+let input: Reader = reader(stdin)
+let inputLock: sync.Mutex
+
+# The errno values below are the same on Linux and macOS, the targets.
+
+func errorOf(code: i64): Error {
+    return match code with {
+        1 => PermissionDenied
+        13 => PermissionDenied
+        2 => NotFound
+        17 => AlreadyExists
+        20 => NotDirectory
+        21 => IsDirectory
+        32 => BrokenPipe
+        _ => Other(i32(code))
+    }
+}
+
+func errnoOf(e: Error): i32 {
+    return match e with {
+        NotFound => 2
+        PermissionDenied => 13
+        AlreadyExists => 17
+        NotDirectory => 20
+        IsDirectory => 21
+        BrokenPipe => 32
+        Closed => 9
+        Other(code) => code
+    }
+}
+
+# `line` without a final carriage return.
+func withoutReturn(line: u8[]): u8[] {
+    n := line.length()
+    return if n > 0 and line[n - 1] == RETURN then line[..n - 1] else line
+}
+
+# `bytes` as text, with each byte that does not begin a valid UTF-8 sequence replaced by U+FFFD.
+func text(bytes: u8[]): string {
+    if bytes.utf8() is Some(s) then return s
+    let fixed: u8[]
+    i := 0
+    while i < bytes.length() do {
+        n := i64(cooper_utf8_width(&bytes[i], bytes.length() - i))
+        if n == 0 then {
+            fixed.pushString("\u{FFFD}")
+            i += 1
+        } else {
+            for j in i..i + n do fixed.push(bytes[j])
+            i += n
+        }
+    }
+    return match fixed.utf8() with {
+        Some(s) => s
+        None => ""
+    }
+}
 
 # Held while writing, so that the text of one call is never interleaved with another thread's.
 let writing: i64 = 0

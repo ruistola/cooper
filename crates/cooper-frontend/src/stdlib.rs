@@ -2,8 +2,8 @@
 //!
 //! A program reaches them with `use` like any module (`use { std.io }`).
 //!
-//! * Modules written in Cooper, embedded in the compiler (`std/`): `std.io` (`print` and
-//!   `println`, over the C library's `write`), `std.testing` (assertions for `cooper test`), `std.fmt` (`format`, the text of a template
+//! * Modules written in Cooper, embedded in the compiler (`std/`): `std.io` (standard
+//!   input and output, over the system calls `read` and `write`), `std.testing` (assertions for `cooper test`), `std.fmt` (`format`, the text of a template
 //!   whose positional holes `{}` its further arguments fill, and `list`, `quote`, and `fixed`), `std.strings`
 //!   and `std.arrays` (the methods of `string` and `char`, with the Unicode tables, and of the arrays), `std.math`
 //!   (the checked conversions of the numeric types, functions such as `min` and `sqrt`, and

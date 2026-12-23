@@ -15,6 +15,7 @@ The other documents in `docs/`, read when the task touches their topic:
 * [Values and Memory](docs/memory.md): inline values, arrays, strings, pointers, nil, storage, allocation directives
 * [Modules and Projects](docs/modules-and-projects.md): project layout, `use`, visibility, tests
 * [Concurrency](docs/concurrency.md): `thread`, `std.sync`, events, thread groups, memory model
+* [Input and Output](docs/io.md): `std.io`, standard streams, files, readers, errors
 * [C Interop](docs/c-interop.md): `extern func`, `extern union`, linking C
 * [Runtime](docs/runtime.md): garbage collector and scheduler design, environment variables, debug modes
 * [Compiler Architecture](docs/compiler-architecture.md): pipeline and a map of the source files

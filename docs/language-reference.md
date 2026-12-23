@@ -298,7 +298,8 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
   come from the standard library and are in scope everywhere
   ([Methods of built-in types](./functions.md#methods-of-built-in-types)). `std.math` has
   `math.min`, `math.sqrt`, `math.PI`, and the rest ([`std.math`](./types.md#stdmath)).
-* Output goes through `std.io` (`io.print`, `io.println`, each taking a `string`). `string(x)`
+* Output and input go through `std.io` (`io.print`, `io.println`, each taking a `string`; `io.readln()`, a
+  `Result (Maybe string) io.Error`) ([Input and Output](./io.md)). `string(x)`
   formats any value (`Point{x: 1, y: 2}`, `[1, 2]`, `Some("a")`), as does every interpolation
   hole; `io.println("p is {}", p)` fills holes positionally ([Formatting](./types.md#formatting)).
   C functions are declared `extern func` ([C Interop](./c-interop.md)).
@@ -313,5 +314,5 @@ These are designed or reserved but rejected today. Do not write them:
 
 [Syntax](./syntax.md), [Types](./types.md), [Enums and Sum Types](./sum-types.md),
 [Functions](./functions.md), [Values and Memory](./memory.md),
-[Modules and Projects](./modules-and-projects.md), [Concurrency](./concurrency.md), and
-[C Interop](./c-interop.md).
+[Modules and Projects](./modules-and-projects.md), [Concurrency](./concurrency.md),
+[Input and Output](./io.md), and [C Interop](./c-interop.md).

@@ -1,7 +1,137 @@
-# The standard `io` module: standard output, written over the C library's `write`.
+# The standard `io` module: standard input and output, over the system calls `read` and
+# `write`.
 #
 # A call with a template (`println("x is {}", x)`) is the compiler's: it fills the template's
 # holes and passes the finished text to `print` or `println`.
+#
+# Input arrives as bytes; where it becomes text, bytes that are not valid UTF-8 become U+FFFD.
+
+use {
+    std.ffi,
+    std.sync,
+}
+
+# Why an operation failed: the common causes by name, any other by its C `errno` value.
+enum Error {
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    IsDirectory,
+    NotDirectory,
+    BrokenPipe,
+    # The file was closed, or never opened (a zero `File`).
+    Closed,
+    Other(i32),
+}
+
+# The system's description of the error, such as "No such file or directory".
+func message(e: Error): string {
+    return match e with {
+        Closed => "file is closed"
+        _ => string(strerror(errnoOf(e)))
+    }
+}
+
+# An open file, or another source or destination of bytes such as standard input. Copies share
+# the file, so closing one closes them all.
+struct File {
+    state: FileState^,
+}
+
+# Standard input. `readln` and `readAll` read it through a buffer of their own, so reading it
+# directly as well can miss input they have buffered.
+let stdin: File = fileOf(0)
+
+# Reads at most `buf.length()` bytes into `buf` with one system call, giving the number read:
+# 0 at the end of the file, and otherwise at least 1 unless `buf` is empty.
+(f: File) func read(buf: u8[]): Result i64 Error {
+    if f.state == nil or !f.state.open then return Err(Closed)
+    if buf.length() == 0 then return Ok(0)
+    n := cooper_blocking_read(f.state.fd, &buf[0], buf.length())
+    return if n < 0 then Err(errorOf(-n)) else Ok(n)
+}
+
+# A buffered reader of a file, which reads in large blocks however little each call takes.
+# Copies share the buffer. A reader is not safe for use by several threads at once.
+struct Reader {
+    state: ReaderState^,
+}
+
+# A buffered reader of `f`.
+func reader(f: File): Reader {
+    let s: ReaderState
+    s.file = f
+    return Reader{state: &s}
+}
+
+# The next line, without its line ending (`\n` or `\r\n`), or `None` at the end of the file. A
+# last line without a line ending is a line.
+(r: Reader) func readln(): Result (Maybe string) Error {
+    s := r.state
+    # Only a line that continues past the buffered bytes is collected here.
+    let line: u8[]
+    while true do {
+        if s.start == s.end then {
+            if s.fill() is Err(e) then return Err(e)
+            if s.end == 0 then return Ok(if line.length() == 0 then None else Some(text(line)))
+        }
+        for i in s.start..s.end do {
+            if s.buf[i] == NEWLINE then {
+                rest := s.buf[s.start..i]
+                s.start = i + 1
+                if line.length() == 0 then return Ok(Some(text(withoutReturn(rest))))
+                for b in rest do line.push(b)
+                return Ok(Some(text(withoutReturn(line))))
+            }
+        }
+        for b in s.buf[s.start..s.end] do line.push(b)
+        s.start = s.end
+    }
+    return Ok(None)
+}
+
+# The rest of the file.
+(r: Reader) func readAll(): Result string Error {
+    s := r.state
+    let bytes: u8[]
+    while true do {
+        for i in s.start..s.end do bytes.push(s.buf[i])
+        s.start = s.end
+        if s.fill() is Err(e) then return Err(e)
+        if s.end == 0 then return Ok(text(bytes))
+    }
+    return Ok("")
+}
+
+# Reads at most `buf.length()` bytes into `buf`, giving the number read: 0 at the end of the
+# file, and otherwise at least 1 unless `buf` is empty.
+(r: Reader) func read(buf: u8[]): Result i64 Error {
+    s := r.state
+    if buf.length() == 0 then return Ok(0)
+    if s.start == s.end then {
+        if buf.length() >= s.buf.length() then return s.file.read(buf)
+        if s.fill() is Err(e) then return Err(e)
+    }
+    n := if buf.length() < s.end - s.start then buf.length() else s.end - s.start
+    for i in 0..n do buf[i] = s.buf[s.start + i]
+    s.start += n
+    return Ok(n)
+}
+
+# The next line of standard input, as `Reader.readln` gives it. Threads reading at once each get
+# whole lines.
+func readln(): Result (Maybe string) Error {
+    inputLock.lock()
+    defer inputLock.unlock()
+    return input.readln()
+}
+
+# The rest of standard input.
+func readAll(): Result string Error {
+    inputLock.lock()
+    defer inputLock.unlock()
+    return input.readAll()
+}
 
 # Writes `s` to standard error.
 func eprint(s: string) {

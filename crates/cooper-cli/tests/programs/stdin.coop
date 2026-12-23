@@ -1,0 +1,40 @@
+# exit: 0
+# stdin: first line
+# stdin:
+# stdin: from two threads
+# stdin: the rest
+# stdin: of the input
+# stdout: 1: [first line]
+# stdout: 2: []
+# stdout: 3: from two threads
+# stdout: rest: "the rest\nof the input\n"
+# stdout: Closed: file is closed
+# stdout: NotFound: No such file or directory
+# Standard input, read a line at a time and then whole, and errors. A zero `File` is not open.
+use {
+    std.fmt,
+    std.io,
+    std.sync,
+}
+
+func main() {
+    n := 0
+    while n < 2 and io.readln() is Ok(m) and m is Some(line) do {
+        n += 1
+        io.println("{n}: [{line}]")
+    }
+    # Another thread's read gets the next whole line.
+    let group: sync.ThreadGroup
+    group.start(func() {
+        if io.readln() is Ok(m) and m is Some(line) then io.println("3: {line}")
+    })
+    group.wait()
+    match io.readAll() with {
+        Ok(rest) => io.println("rest: {fmt.quote(rest)}")
+        Err(e) => io.println("error: {io.message(e)}")
+    }
+    let closed: io.File
+    let buf: u8[] = [0, 0]
+    if closed.read(buf) is Err(e) then io.println("{e}: {io.message(e)}")
+    io.println("{io.Error.NotFound}: {io.message(io.Error.NotFound)}")
+}

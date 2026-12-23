@@ -7,10 +7,12 @@
  */
 
 #include "cooper.h"
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The exit status of a program stopped by a runtime error. */
 #define PANIC_STATUS 101
@@ -133,6 +135,11 @@ static uint32_t utf8_valid(const unsigned char *p, uint64_t left) {
     static const uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
     if (cp < least[need] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
     return need;
+}
+
+/* The length of the valid UTF-8 sequence at `p`, or 0 (`std.io`, which replaces invalid bytes). */
+uint32_t cooper_utf8_width(const unsigned char *p, uint64_t left) {
+    return utf8_valid(p, left);
 }
 
 /* Whether `len` bytes at `data` are valid UTF-8: 1 if so, 0 if not. */
@@ -552,4 +559,16 @@ void cooper_pad(const char *text, uint64_t len, int64_t width, int32_t align, in
     for (int64_t i = before; i < missing; i++) for (int b = 0; b < fill_len; b++) padded[at++] = fill_bytes[b];
     out->data = padded;
     out->len = at;
+}
+
+/* System calls for `std.io`, which compiled code brackets as C calls that may block (their names start with
+   `cooper_blocking_`). They give a negative errno on failure: read in Cooper code, errno could come from another
+   call, or from another OS thread, since a thread leaving C may resume on another M. An interrupted call is
+   retried. */
+
+int64_t cooper_blocking_read(int32_t fd, void *buf, int64_t count) {
+    for (;;) {
+        ssize_t n = read(fd, buf, (size_t)count);
+        if (n >= 0 || errno != EINTR) return n < 0 ? -errno : n;
+    }
 }

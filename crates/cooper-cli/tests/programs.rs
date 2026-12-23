@@ -2,14 +2,15 @@
 //! toolchain and run, and its exit status compared with the `# exit: N` comment on
 //! its first line. The header lines that follow may give `# stdout: text`, one line of
 //! the exact standard output each, `# stderr: text`, text its standard error must
-//! contain, and `# env: NAME=value`, a variable to run it with. Requires `clang` (or `COOPER_CC`).
+//! contain, `# env: NAME=value`, a variable to run it with, and `# stdin: text`, one line of its standard input
+//! each (otherwise its input is empty). Requires `clang` (or `COOPER_CC`).
 //!
 //! Each program is built twice, unoptimized and with `--release`, since some faults in the runtime show only when
 //! optimized code keeps pointers in registers. Its LLVM IR is also checked for stores that need a write barrier and
 //! lack one.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -17,10 +18,20 @@ use std::time::{Duration, Instant};
 /// How long one run of a program may take, under any of the collector's stress modes, before it counts as hung.
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Run `command` to completion, as `Command::output` does, but kill it once it runs longer than RUN_TIMEOUT. A hung
-/// program's threads are sampled first (with macOS's `sample`, where it exists) into `stacks`, which the error names.
-fn run(command: &mut Command, stacks: &Path) -> Result<Output, String> {
-    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+/// Run `command` to completion with `input` as its standard input, as `Command::output` does, but kill it once it
+/// runs longer than RUN_TIMEOUT. A hung program's threads are sampled first (with macOS's `sample`, where it exists)
+/// into `stacks`, which the error names.
+fn run(command: &mut Command, input: &str, stacks: &Path) -> Result<Output, String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let input = input.to_string();
+    // A program that stops reading early closes the pipe, which fails the write; that is its business.
+    std::thread::spawn(move || stdin.write_all(input.as_bytes()));
     let read = |mut pipe: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -71,7 +82,7 @@ fn header<'s>(source: &'s str, prefix: &str) -> Vec<&'s str> {
     source
         .lines()
         .skip(1)
-        .take_while(|line| ["# stdout:", "# stderr:", "# env:"].iter().any(|p| line.starts_with(p)))
+        .take_while(|line| ["# stdout:", "# stderr:", "# env:", "# stdin:"].iter().any(|p| line.starts_with(p)))
         .filter_map(|line| line.strip_prefix(prefix))
         .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
         .collect()
@@ -100,8 +111,9 @@ fn check_program(path: &Path, build_root: &Path, release: bool) -> Result<(), St
         return Err(format!("stores without a write barrier:\n  {}", unguarded.join("\n  ")));
     }
     let variables: Vec<(&str, &str)> = header(&source, "# env:").into_iter().filter_map(|v| v.split_once('=')).collect();
+    let input: String = header(&source, "# stdin:").iter().map(|line| format!("{line}\n")).collect();
     let stacks = |run: &str| executable.with_extension(format!("{run}.stacks.txt"));
-    let output = run(Command::new(&executable).envs(variables.clone()), &stacks("default"))
+    let output = run(Command::new(&executable).envs(variables.clone()), &input, &stacks("default"))
         .map_err(|e| format!("as is: {e}"))?;
     // The same program collecting garbage at every allocation, or marking almost all the time while it runs, with
     // freed memory poisoned and every mark checked against a serial one, and on four processors (the default is
@@ -115,6 +127,7 @@ fn check_program(path: &Path, build_root: &Path, release: bool) -> Result<(), St
     for (i, rerun) in reruns.into_iter().enumerate() {
         let again = run(
             Command::new(&executable).envs(rerun.iter().copied()).envs(variables.iter().copied()),
+            &input,
             &stacks(&format!("rerun{i}")),
         )
         .map_err(|e| format!("with {rerun:?}: {e}"))?;

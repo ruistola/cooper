@@ -135,9 +135,10 @@ impl Emitter<'_, '_> {
         // variable arguments begin.
         let variadic = fixed.is_some().then(|| format!("({}, ...)", declared.join(", ")).replace("(, ", "("));
         let target = if shim { shim_symbol(name) } else { name.to_string() };
-        // The runtime's own functions run as Cooper code does; any other C function may block, so the thread
-        // enters the C state around it, all arguments evaluated (see `cooper_enter_c`).
-        let entered = (!name.starts_with("cooper_")).then(|| {
+        // The runtime's own functions run as Cooper code does, except its wrappers of system calls; any other C
+        // function may block, so the thread enters the C state around it, all arguments evaluated (see
+        // `cooper_enter_c`).
+        let entered = (!name.starts_with("cooper_") || name.starts_with("cooper_blocking_")).then(|| {
             self.module.declare("declare i32 @cooper_enter_c()");
             self.module.declare("declare void @cooper_exit_c(i32)");
             self.assign("call i32 @cooper_enter_c()")

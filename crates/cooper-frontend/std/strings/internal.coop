@@ -42,3 +42,27 @@ func charCount(s: string): i64 {
     for _ in s do n += 1
     return n
 }
+
+# Whether the char at offset `i` ends a word as Unicode's Final_Sigma condition defines it: a cased
+# char comes before it and none after it, skipping case-ignorable chars (such as apostrophes) on
+# both sides.
+func endsWord(s: string, i: i64): bool {
+    j := i
+    before := false
+    while j > 0 do {
+        j = s.floor(j - 1)
+        c := u32(s.charAt(j))
+        if !caseIgnorable(c) then {
+            before = cased(c)
+            break
+        }
+    }
+    if !before then return false
+    j = i + s.charAt(i).utf8Length()
+    while j < s.length() do {
+        r := s.charAt(j)
+        if !caseIgnorable(u32(r)) then return !cased(u32(r))
+        j += r.utf8Length()
+    }
+    return true
+}

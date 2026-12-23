@@ -1,7 +1,7 @@
 # The standard `strings` module: the methods of `string`, and string building, written in
 # Cooper. Everything works in byte offsets, which are the offsets slicing takes; a match of
 # valid UTF-8 text in valid UTF-8 text always starts on a char boundary. Case mapping is
-# ASCII only, and named so.
+# Unicode's (`toUpper`), or ASCII's, named so (`toAsciiUpper`).
 
 # Appends `s`. The compiler appends formatted text (`b.write("{x}")`, `b.write(string(x))`) to
 # `bytes` itself, without making `s`.
@@ -165,6 +165,33 @@ func join(parts: string[], sep: string): string {
 (s: string) func times(n: i64): string {
     let sb: Builder
     for _ in 0..n do sb.write(s)
+    return sb.build()
+}
+
+# `s` uppercased by Unicode's full case mapping, which may map a char to several: "straße" is
+# "STRASSE". Language-specific rules, such as Turkish dotted and dotless i, are not applied.
+(s: string) func toUpper(): string {
+    let sb: Builder
+    for r in s do {
+        if specialUpper(u32(r)) is Some(text) then sb.write(text) else sb.writeChar(r.toUpper())
+    }
+    return sb.build()
+}
+
+# `s` lowercased by Unicode's full case mapping, which may map a char to several. A capital sigma
+# ending a word becomes the final form `ς`, as Unicode's Final_Sigma condition says. Language-specific
+# rules are not applied.
+(s: string) func toLower(): string {
+    let sb: Builder
+    for (i, r) in s do {
+        if r == 'Σ' and endsWord(s, i) then {
+            sb.writeChar('ς')
+        } else if specialLower(u32(r)) is Some(text) then {
+            sb.write(text)
+        } else {
+            sb.writeChar(r.toLower())
+        }
+    }
     return sb.build()
 }
 

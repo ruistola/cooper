@@ -1,0 +1,19 @@
+# exit: 0
+# stdout: true true true false
+# stdout: true false true true
+# stdout: É ß ǆ Ǆ
+# stdout: STRASSE ǄUR ﬁ FI
+# stdout: όσος οσ'ς σ aσb i̇
+# Unicode classification and case mapping: a char maps to one char (the simple mapping), a
+# string to any number (the full mapping), and a capital sigma ending a word lowercases to `ς`.
+use {
+    std.io,
+}
+
+func main() {
+    io.println("{'é'.isLetter()} {'٣'.isDigit()} {'\u{A0}'.isSpace()} {'日'.isUpper()}")
+    io.println("{'Σ'.isUpper()} {'Σ'.isLower()} {'ª'.isLower()} {'Ⓐ'.isUpper()}")
+    io.println("{'é'.toUpper()} {'ß'.toUpper()} {'ǅ'.toLower()} {'ǅ'.toUpper()}")
+    io.println("{"straße".toUpper()} {"ǆur".toUpper()} {'ﬁ'} {string('ﬁ').toUpper()}")
+    io.println("{"ΌΣΟΣ".toLower()} {"ΟΣ'Σ".toLower()} {"Σ".toLower()} {"AΣB".toLower()} {"İ".toLower()}")
+}

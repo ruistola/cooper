@@ -4,8 +4,8 @@
 //!
 //! * Modules written in Cooper, embedded in the compiler (`std/`): `std.io` (`print` and
 //!   `println`, over the C library's `write`), `std.testing` (assertions for `cooper test`), `std.fmt` (`format`, the text of a template
-//!   whose positional holes `{}` its further arguments fill, and `list`, `quote`, and `fixed`), `std.strings`,
-//!   `std.arrays`, and `std.chars` (the methods of `string`, the arrays, and `char`), `std.math`
+//!   whose positional holes `{}` its further arguments fill, and `list`, `quote`, and `fixed`), `std.strings`
+//!   and `std.arrays` (the methods of `string` and `char`, with the Unicode tables, and of the arrays), `std.math`
 //!   (the checked conversions of the numeric types, functions such as `min` and `sqrt`, and
 //!   constants; the compiler provides its [`FLOAT_FUNCTIONS`]), `std.threads`, `std.sync`, `std.gc` (control of the garbage collector), and `std.bits` (sets of an enumeration's variants). A program that reaches one through its `use` declarations,
 //!   directly or through another std module, has its source compiled with it; the others cost
@@ -91,15 +91,14 @@ pub(crate) fn prelude() -> Globals {
 
 /// The standard library modules that declare the methods of built-in types: their homes. A home
 /// module is part of every program, and sees the methods of the homes before it.
-pub(crate) const HOMES: [&str; 4] = ["std.arrays", MATH_MODULE, "std.chars", "std.strings"];
+pub(crate) const HOMES: [&str; 3] = ["std.arrays", MATH_MODULE, "std.strings"];
 
 /// The home module of the built-in type `name`, if it has methods.
 pub(crate) fn home(name: &str) -> Option<&'static str> {
     match name {
         ARRAY => Some("std.arrays"),
         "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => Some(MATH_MODULE),
-        "char" => Some("std.chars"),
-        "string" => Some("std.strings"),
+        "char" | "string" => Some("std.strings"),
         _ => None,
     }
 }
@@ -134,7 +133,7 @@ const ARRAY: &str = "array";
 type SourceModule = (&'static str, &'static [(&'static str, &'static str)]);
 
 /// The standard library modules written in Cooper, one directory each under `std/`.
-const SOURCE_MODULES: [SourceModule; 10] = [
+const SOURCE_MODULES: [SourceModule; 9] = [
     ("std.arrays", &[
         ("std/arrays/arrays.coop", include_str!("../std/arrays/arrays.coop")),
         ("std/arrays/internal.coop", include_str!("../std/arrays/internal.coop")),
@@ -142,8 +141,9 @@ const SOURCE_MODULES: [SourceModule; 10] = [
     ("std.strings", &[
         ("std/strings/strings.coop", include_str!("../std/strings/strings.coop")),
         ("std/strings/internal.coop", include_str!("../std/strings/internal.coop")),
+        ("std/strings/chars.coop", include_str!("../std/strings/chars.coop")),
+        ("std/strings/unicode.coop", include_str!("../std/strings/unicode.coop")),
     ]),
-    ("std.chars", &[("std/chars/chars.coop", include_str!("../std/chars/chars.coop"))]),
     ("std.io", &[
         ("std/io/io.coop", include_str!("../std/io/io.coop")),
         ("std/io/internal.coop", include_str!("../std/io/internal.coop")),

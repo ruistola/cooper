@@ -95,6 +95,12 @@ impl Emitter<'_, '_> {
         };
         let ptr = match self.place(array)? {
             Some(place) => self.access_ptr(&place, if writes { "@cooper.sink" } else { "@cooper.zero" }),
+            None if !writes && is_constant_literal(array) => {
+                let values = self.values(array)?;
+                let llvm = self.value_type(&array.ty, array.span)?.expect("an array has an LLVM type");
+                let elements = values.iter().map(|v| format!("{} {}", v.ty, v.operand)).collect::<Vec<_>>();
+                self.module.constant(&llvm, &format!("[{}]", elements.join(", ")))
+            }
             None => {
                 let value = self.expr(array)?;
                 let slot = self.slot(None, &array.ty, array.span)?;
@@ -103,6 +109,12 @@ impl Emitter<'_, '_> {
             }
         };
         Ok(self.array_value(ptr, len.to_string(), len.to_string()))
+    }
+
+    /// The values of an array literal's elements.
+    fn values(&mut self, literal: &IrExpr) -> Result<Vec<Value>, CodegenError> {
+        let IrExprKind::Intrinsic { args, .. } = &literal.kind else { unreachable!("an array literal") };
+        args.iter().map(|a| Ok(self.expr(a)?.expect("an element has a value"))).collect()
     }
 
     /// The size in bytes of one value of LLVM type `llvm`, as an `i64` operand.
@@ -786,4 +798,18 @@ impl Emitter<'_, '_> {
         let size = self.size_of(llvm);
         self.assign(&format!("call ptr @cooper_alloc(i64 {size}, ptr {})", desc.unwrap_or("null")))
     }
+}
+
+/// Whether `array` is a static array literal of numbers, chars, `bool`s, and strings written out, as a
+/// constant's value is: read without being written, it is read from a constant global
+/// instead of being built in the frame at each use.
+fn is_constant_literal(array: &IrExpr) -> bool {
+    let IrExprKind::Intrinsic { op: Intrinsic::ArrayLiteral, args } = &array.kind else { return false };
+    let literal = |e: &IrExpr| {
+        matches!(e.kind, IrExprKind::Int(_) | IrExprKind::Float(_) | IrExprKind::Bool(_) | IrExprKind::Str(_))
+    };
+    args.iter().all(|e| match &e.kind {
+        IrExprKind::Unary { op: UnaryOp::Neg, operand } => literal(operand),
+        _ => literal(e),
+    })
 }

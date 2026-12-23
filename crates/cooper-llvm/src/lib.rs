@@ -130,7 +130,8 @@ pub fn emit(program: &Program, triple: &str, project: &Project, options: Options
         destinations,
         local_results,
         declarations: BTreeSet::new(),
-        strings: Vec::new(),
+        definitions: Vec::new(),
+        constants: HashMap::new(),
         types: BTreeMap::new(),
         thunks: BTreeMap::new(),
         descriptors: BTreeMap::new(),
@@ -200,9 +201,9 @@ pub fn emit(program: &Program, triple: &str, project: &Project, options: Options
         out.push('\n');
         out.push_str(&variables);
     }
-    if !module.strings.is_empty() {
+    if !module.definitions.is_empty() {
         out.push('\n');
-        module.strings.iter().for_each(|s| out.push_str(s));
+        module.definitions.iter().for_each(|s| out.push_str(s));
     }
     if !module.declarations.is_empty() {
         out.push('\n');
@@ -242,7 +243,10 @@ struct Module<'p> {
     /// The function instances (by symbol) that take `%local` (see `cooper_ir::Escapes::local_results`).
     local_results: HashSet<String>,
     declarations: BTreeSet<String>,
-    strings: Vec<String>,
+    /// The definitions of the constants, in the order `constant` made them.
+    definitions: Vec<String>,
+    /// The constants' names, by definition.
+    constants: HashMap<String, String>,
     /// Named struct type definitions, by name.
     types: BTreeMap<String, String>,
     /// Adapters giving functions and bound methods the function-value calling
@@ -276,9 +280,21 @@ impl Module<'_> {
         destination.into_iter().chain(local).collect()
     }
 
+    /// A private constant of LLVM type `ty` with the initializer `value`, returning its name.
+    /// Equal constants share one definition.
+    fn constant(&mut self, ty: &str, value: &str) -> String {
+        let definition = format!("private unnamed_addr constant {ty} {value}\n");
+        if let Some(name) = self.constants.get(&definition) {
+            return name.clone();
+        }
+        let name = format!("@.const.{}", self.constants.len());
+        self.definitions.push(format!("{name} = {definition}"));
+        self.constants.insert(definition, name.clone());
+        name
+    }
+
     /// A private, NUL-terminated string constant holding `text`, returning its name.
     fn string(&mut self, text: &str) -> String {
-        let name = format!("@.str.{}", self.strings.len());
         let mut bytes = String::new();
         for &b in text.as_bytes() {
             if b.is_ascii_graphic() && b != b'"' && b != b'\\' || b == b' ' {
@@ -287,11 +303,7 @@ impl Module<'_> {
                 write!(bytes, "\\{b:02X}").expect("writing to a String cannot fail");
             }
         }
-        self.strings.push(format!(
-            "{name} = private unnamed_addr constant [{} x i8] c\"{bytes}\\00\"\n",
-            text.len() + 1
-        ));
-        name
+        self.constant(&format!("[{} x i8]", text.len() + 1), &format!("c\"{bytes}\\00\""))
     }
 
     /// `file:line:column` for a span in one of the project's files.

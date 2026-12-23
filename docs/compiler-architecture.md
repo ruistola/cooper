@@ -61,8 +61,8 @@ The standard library's source is `cooper-frontend/std/<module>/`.
 | `ir.rs` | the IR types |
 | `lib.rs` | lowering: desugaring, closures lifted with their captures, `defer` expanded at exits, variant-method dispatch |
 | `decision.rs` | patterns to decision trees |
-| `init.rs` | module-level variable initialization order |
-| `mono.rs` | monomorphization, from `main` and the initializers |
+| `init.rs` | module initialization order (variables, then `init`) and finalization order (`deinit`) |
+| `mono.rs` | monomorphization, from `main` and the initializers and finalizers |
 | `specialize.rs` | direct calls and function copies for known function values |
 | `rename.rs` | unique local names, for escape analysis |
 | `captures.rs` | captured variables nothing writes, which closures hold copies of |

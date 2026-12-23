@@ -271,7 +271,8 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
   ([Enumerations](./sum-types.md#enumerations)).
 * A module-level variable is `let name: Type = value`, with the type required. Initializers run
   before `main`, dependencies first ([Bindings](./syntax.md#bindings)), followed by the module's `func init()`, if
-  it has one ([Initialization](./modules-and-projects.md#initialization)).
+  it has one. After `main` returns, each module's `func deinit()` runs, dependents first
+  ([Initialization and finalization](./modules-and-projects.md#initialization-and-finalization)).
 * `const BUF_SIZE: i64 = 4 * 1024` is a typed value computed at compile time, at module level or
   in a body ([Constants](./syntax.md#constants)).
 * `value is pattern` is a `bool`. Its bindings are in scope only where the test held: the `then`

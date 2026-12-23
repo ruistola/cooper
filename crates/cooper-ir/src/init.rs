@@ -1,4 +1,5 @@
-//! Initialization order of modules: their module-level variables, then their `init`.
+//! Initialization order of modules: their module-level variables, then their `init`; and the
+//! order of their `deinit`s.
 //!
 //! Modules initialize depth first: a module's variables and its `init` run after those of
 //! every module it depends on, which is the order the checked project lists them in. Within
@@ -7,11 +8,12 @@
 //! module-level variable its initializer mentions, directly or through the functions it
 //! references, so declaration order never matters where a dependency exists. A variable that
 //! depends on itself has no valid order and is reported. The module's `init` runs last, so it
-//! sees all of the module's variables initialized.
+//! sees all of the module's variables initialized. The `deinit`s run in the reverse order of the
+//! modules, so a module finalizes while the modules it depends on are still usable.
 
 use std::collections::{HashMap, HashSet};
 
-use cooper_frontend::resolve::{Callable, MODULE_INIT};
+use cooper_frontend::resolve::{Callable, MODULE_DEINIT, MODULE_INIT};
 
 use crate::mono::dependencies;
 use crate::{Function, IrExprKind, IrStmt, IrStmtKind, LowerError, ProgramError, Variable};
@@ -31,6 +33,16 @@ pub(crate) fn order(modules: &[String], variables: &[Variable], functions: &[Fun
         }
     }
     Ok(order)
+}
+
+/// The `deinit`s of `modules`, listed in dependency order, in the order they run.
+pub(crate) fn finalizers(modules: &[String], functions: &[Function]) -> Vec<Callable> {
+    modules
+        .iter()
+        .rev()
+        .map(|module| Callable::Func { module: module.clone(), name: MODULE_DEINIT.to_string() })
+        .filter(|deinit| functions.iter().any(|f| &f.item == deinit))
+        .collect()
 }
 
 /// The initializers of one module's `variables` in their run order.

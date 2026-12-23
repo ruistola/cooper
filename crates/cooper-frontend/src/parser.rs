@@ -502,8 +502,8 @@ impl Parser {
                     self.error(span, "`#noalloc` goes before a module-level function or method");
                 }
                 ("#test", StmtKind::FuncDecl(func)) if top_level && func.receiver.is_none() => {
-                    if func.name == crate::resolve::MODULE_INIT {
-                        self.error(func.name_span, "a module's `init` runs before the tests and cannot be one");
+                    if let Some(timing) = crate::resolve::module_hook_timing(&func.name) {
+                        self.error(func.name_span, format!("a module's `{}` runs {timing} the tests and cannot be one", func.name));
                     } else if func.params.is_empty() && func.return_type.is_none() && func.type_params.is_empty() {
                         self.contracts.tests.push(func.span);
                     } else {

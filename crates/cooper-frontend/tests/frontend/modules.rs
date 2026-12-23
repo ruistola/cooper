@@ -424,12 +424,14 @@ func legacy(): i32 {
 }
 
 #[test]
-fn a_module_init_takes_nothing_and_cannot_be_called() {
+fn a_module_init_and_deinit_take_nothing_and_cannot_be_called() {
     let calls = "a module's `init` runs once before `main` and cannot be called or referenced";
     project_err(&[("db", "func init() {}"), ("main", "use {\n  db,\n}\nfunc main() {\n  db.init()\n}")], calls);
     project_err(&[("main", "func init() {}\nfunc main() {\n  f := init\n}")], calls);
     project_err(&[("main", "func init(n: i32) {}\nfunc main() {}")], "a module's `init` takes no parameters and returns nothing");
     project_err(&[("main", "#test\nfunc init() {}\nfunc main() {}")], "a module's `init` runs before the tests and cannot be one");
+    project_err(&[("main", "func deinit() {}\nfunc main() {\n  deinit()\n}")], "a module's `deinit` runs once after `main` and cannot be called or referenced");
+    project_err(&[("main", "#test\nfunc deinit() {}\nfunc main() {}")], "a module's `deinit` runs after the tests and cannot be one");
     project_ok(&[("main", "struct Pool { size: i32 }\n(p: Pool^) func init() { p.size = 4 }\nfunc main() {\n  let p: Pool\n  p.init()\n}")]);
 }
 

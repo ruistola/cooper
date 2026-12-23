@@ -44,9 +44,10 @@ func main() {
 Path resolution: `std.…` is the standard library (Cooper source in `crates/cooper-frontend/std/`, compiled with the
 programs that use it); otherwise a module of this project under the module root.
 
-## Initialization
+## Initialization and finalization
 
 A module is initialized once, before `main`: its variables' initializers run, then its `init`, if it declares one.
+When `main` returns, each initialized module's `deinit` runs, if it declares one.
 
 ```
 # store/store.coop
@@ -59,12 +60,25 @@ func init() {
   conn = db.open("store")
   ready = conn.ping()
 }
+
+func deinit() {
+  conn.close()
+}
 ```
 
 * `init` is a module-level `func init()`, with no parameters or result, in any one file of the module.
 * A module initializes after every module it depends on, so its `init` can use them. Only the modules the program's
   `main`, or a test program's tests, depend on (directly or not) are initialized.
 * `init` cannot be called or referenced. A failure in it is a panic, which ends the program.
+* `deinit` is declared as `init` is. It is for releasing what lives outside the process: closing a remote session,
+  flushing buffered output. Modules finalize in the reverse of their initialization order, so a module's `deinit`
+  can still use the modules it depends on.
+* The `deinit`s run only when `main` returns, then the program exits with `main`'s status. A panic or a C `exit`
+  skips them, since the program may then be in an inconsistent state where running more code could deadlock or
+  panic again. A resource that must be released even then needs a process outside the program to watch it.
+* Other threads still running when `main` returns keep running while the `deinit`s do, and end with the program.
+  `main` should stop and wait for them first ([Thread groups](./concurrency.md#thread-groups)).
+* A test program initializes before each test and finalizes after a test that passes.
 * To set a module up again in a test, put the work in a function that `init` calls, and expose that through a
   `#testAccess` file ([Tests](#tests)).
 

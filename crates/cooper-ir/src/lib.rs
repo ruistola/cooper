@@ -122,6 +122,9 @@ pub struct Program {
     /// The initializer functions to run, in order, before `main`: each module's after
     /// those of the modules it depends on.
     pub initializers: Vec<Callable>,
+    /// The module `deinit`s to run, in order, after `main` returns: each module's before
+    /// those of the modules it depends on.
+    pub finalizers: Vec<Callable>,
     /// The test functions of a test program, in the order they are numbered. A test program
     /// runs the one test its environment selects instead of `main`.
     pub tests: Vec<Callable>,
@@ -170,8 +173,8 @@ pub fn lower_program(project: &CheckedProject) -> Result<Program, ProgramError> 
     lower_program_for(project, &Entry::Main)
 }
 
-/// [`lower_program`] for the given entry: only what it and the module initializers reach
-/// is compiled.
+/// [`lower_program`] for the given entry: only what it and the module initializers and
+/// finalizers reach is compiled.
 pub fn lower_program_for(project: &CheckedProject, entry: &Entry) -> Result<Program, ProgramError> {
     let mut functions = Vec::new();
     let mut externs: Vec<Extern> = Vec::new();
@@ -216,12 +219,14 @@ pub fn lower_program_for(project: &CheckedProject, entry: &Entry) -> Result<Prog
         }
     }
     let initializers = init::order(&modules, &variables, &functions)?;
-    // The program is what its entry and the module initializers reach.
+    let finalizers = init::finalizers(&modules, &functions);
+    // The program is what its entry and the module initializers and finalizers reach.
     let roots: Vec<Callable> = functions
         .iter()
         .map(|f| &f.item)
         .filter(|item| {
             initializers.contains(item)
+                || finalizers.contains(item)
                 || tests.contains(item)
                 || (*entry == Entry::Main
                     && matches!(item, Callable::Func { module, name } if module == "main" && name == "main"))
@@ -239,6 +244,7 @@ pub fn lower_program_for(project: &CheckedProject, entry: &Entry) -> Result<Prog
         externs,
         globals: variables.into_iter().map(|v| v.global).collect(),
         initializers,
+        finalizers,
         tests,
         defs: project.defs.clone(),
     })

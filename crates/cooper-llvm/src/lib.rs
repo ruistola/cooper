@@ -24,7 +24,7 @@ use cooper_frontend::diag::{line_col, Span};
 use cooper_frontend::resolve::Callable;
 use cooper_frontend::types::{Type, TypeDefs};
 use cooper_frontend::Project;
-use cooper_ir::{Function, Program};
+use cooper_ir::Program;
 
 /// The C runtime every program links against: the process entry point and the
 /// operations the IR's intrinsics lower to.
@@ -220,7 +220,7 @@ pub fn emit(program: &Program, triple: &str, project: &Project, options: Options
         out.push_str(t);
     });
     out.push('\n');
-    out.push_str(&entry(&program.functions, &program.initializers, &program.tests, module.c_callbacks)?);
+    out.push_str(&entry(program, module.c_callbacks)?);
     let c_shims = module.c_source();
     Ok(Emitted { ir: out, c_shims })
 }
@@ -321,20 +321,20 @@ impl Module<'_> {
 }
 
 /// The `cooper_main` export the runtime calls: the module initializers (variables, then
-/// `init`), then the program's `main`, with a unit result turned into exit status 0. A program
-/// passing callbacks to C tells the runtime first, since C may call them from a
-/// thread of its own.
-fn entry(
-    functions: &[Function],
-    initializers: &[Callable],
-    tests: &[Callable],
-    c_callbacks: bool,
-) -> Result<String, CodegenError> {
+/// `init`), then the program's `main`, with a unit result turned into exit status 0, then the
+/// module `deinit`s. A program passing callbacks to C tells the runtime first, since C may
+/// call them from a thread of its own.
+fn entry(program: &Program, c_callbacks: bool) -> Result<String, CodegenError> {
+    let calls = |items: &[Callable]| -> String {
+        items.iter().map(|item| format!("  call void @{}()\n", mangle::symbol(item, &[]))).collect()
+    };
     let mut initializations = String::new();
     if c_callbacks {
         initializations.push_str("  call void @cooper_expect_callbacks()\n");
     }
-    initializations.extend(initializers.iter().map(|item| format!("  call void @{}()\n", mangle::symbol(item, &[]))));
+    initializations.push_str(&calls(&program.initializers));
+    let finalizations = calls(&program.finalizers);
+    let tests = &program.tests;
     if !tests.is_empty() {
         // A test program runs the one test the runtime's `COOPER_TEST` selects.
         let labels: String = (0..tests.len()).map(|i| format!(" i32 {i}, label %test{i}")).collect();
@@ -342,12 +342,16 @@ fn entry(
             "{initializations}  %which = call i32 @cooper_test_index()\n  switch i32 %which, label %none [{labels} ]\n"
         );
         for (index, test) in tests.iter().enumerate() {
-            body.push_str(&format!("test{index}:\n  call void @{}()\n  ret i32 0\n", mangle::symbol(test, &[])));
+            body.push_str(&format!(
+                "test{index}:\n  call void @{}()\n{finalizations}  ret i32 0\n",
+                mangle::symbol(test, &[])
+            ));
         }
         body.push_str("none:\n  ret i32 2\n");
         return Ok(format!("declare i32 @cooper_test_index()\n\ndefine i32 @cooper_main() {{\n{body}}}\n"));
     }
-    let main = functions
+    let main = program
+        .functions
         .iter()
         .find(|f| {
             matches!(&f.item, Callable::Func { module, name }
@@ -358,9 +362,9 @@ fn entry(
     let call = match &main.return_type {
         _ if !main.params.is_empty() || main.receiver.is_some() => None,
         Type::Primitive(name) if name == "i32" => Some(format!(
-            "  %status = call i32 @{symbol}()\n  ret i32 %status\n"
+            "  %status = call i32 @{symbol}()\n{finalizations}  ret i32 %status\n"
         )),
-        Type::Unit => Some(format!("  call void @{symbol}()\n  ret i32 0\n")),
+        Type::Unit => Some(format!("  call void @{symbol}()\n{finalizations}  ret i32 0\n")),
         _ => None,
     };
     let body = call.ok_or_else(|| CodegenError::BadEntry {

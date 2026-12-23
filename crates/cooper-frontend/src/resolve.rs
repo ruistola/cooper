@@ -93,6 +93,20 @@ pub struct Requirement {
 /// variables are initialized and before any module depending on it is initialized.
 pub const MODULE_INIT: &str = "init";
 
+/// The name of a module's finalization function, which runs once, after `main` returns and
+/// before the modules it depends on are finalized.
+pub const MODULE_DEINIT: &str = "deinit";
+
+/// Whether a module-level function named `name` is the module's `init` (runs "before" the
+/// program) or `deinit` (runs "after" it), for diagnostics.
+pub fn module_hook_timing(name: &str) -> Option<&'static str> {
+    match name {
+        MODULE_INIT => Some("before"),
+        MODULE_DEINIT => Some("after"),
+        _ => None,
+    }
+}
+
 /// A declaration as other modules reach it: a module-level item by its name, or a method by
 /// the type it is declared on and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -891,9 +905,12 @@ fn resolve_func_decl(globals: &mut Globals, diags: &mut Vec<Diagnostic>, func: &
     };
 
     let Some(receiver) = &func.receiver else {
-        let malformed_init = !(func.params.is_empty() && func.type_params.is_empty() && func.return_type.is_none());
-        if func.name == MODULE_INIT && malformed_init {
-            diags.push(Diagnostic::error(func.name_span, "a module's `init` takes no parameters and returns nothing"));
+        let malformed_hook = !(func.params.is_empty() && func.type_params.is_empty() && func.return_type.is_none());
+        if module_hook_timing(&func.name).is_some() && malformed_hook {
+            diags.push(Diagnostic::error(
+                func.name_span,
+                format!("a module's `{}` takes no parameters and returns nothing", func.name),
+            ));
             return;
         }
         if globals.funcs.contains_key(&func.name)

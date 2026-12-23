@@ -176,6 +176,8 @@ enum PredicateSite {
     IntegerPattern { negative: bool, magnitude: String },
     /// A format spec in a string hole, by what it asks for (`a radix`).
     Spec(&'static str),
+    /// `T.MIN` or `T.MAX`, by the constant's name.
+    Limit(String),
 }
 
 struct Predicate {

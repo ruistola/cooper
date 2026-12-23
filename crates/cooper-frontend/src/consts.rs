@@ -374,6 +374,10 @@ impl<'a> Evaluator<'a> {
             },
             ExprKind::Field { target, name, .. } if name == "VARIANTS" => self.variants(file, target),
             ExprKind::Field { target, name, .. } => match &target.kind {
+                ExprKind::Ident(ty) if is_integer_name(ty) || is_float_name(ty) => match limit(ty, name) {
+                    Some(value) => Ok(Some(Constant { ty: primitive(ty), value })),
+                    None => Err((file, Diagnostic::error(expr.span, no_limit(ty, name)))),
+                },
                 ExprKind::Ident(module) => Ok(modules.get(module).and_then(|interface| interface.consts.get(name)).cloned()),
                 _ => Ok(None),
             },
@@ -457,6 +461,29 @@ pub(crate) fn variants(sum: Type, order: &[String]) -> Constant {
 }
 
 pub(crate) const NO_VARIANTS: &str = "only an enum without payloads or type parameters lists its variants";
+
+/// `ty.MIN` or `ty.MAX` of the numeric type `ty`: an integer type's least and greatest values, a
+/// float type's least and greatest finite ones. `None` for any other `limit`.
+pub fn limit(ty: &str, limit: &str) -> Option<ConstValue> {
+    let max = match limit {
+        "MIN" => false,
+        "MAX" => true,
+        _ => return None,
+    };
+    Some(match ty {
+        "f32" => ConstValue::Float(if max { f32::MAX } else { f32::MIN }.into()),
+        "f64" => ConstValue::Float(if max { f64::MAX } else { f64::MIN }),
+        _ => {
+            let (min, greatest) = integer_range(ty);
+            ConstValue::Int(if max { greatest } else { min })
+        }
+    })
+}
+
+/// What `ty.name` is when it names no limit, for the numeric type or type parameter `ty`.
+pub(crate) fn no_limit(ty: &str, name: &str) -> String {
+    format!("{ty} has no constant {name}; a numeric type has MIN and MAX")
+}
 
 const NOT_CONSTANT: &str = "a constant expression uses only literals, operators, conversions, and other constants";
 

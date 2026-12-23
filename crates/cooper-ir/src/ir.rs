@@ -433,6 +433,9 @@ pub enum Intrinsic {
     /// `f.bits()` and `b.floatFromBits()`: the operand's bits as the node's type, a float
     /// type and the unsigned integer type of its width. Args: `[operand]`.
     BitCast,
+    /// `T.MIN` or `T.MAX` of a type parameter `T`, replaced by the constant after
+    /// monomorphization. Args: none.
+    Limit { max: bool },
     /// One of `std.math`'s [`FLOAT_FUNCTIONS`](cooper_frontend::stdlib::FLOAT_FUNCTIONS), by
     /// name, on floats of the node's type. Args: its parameters.
     FloatMath(&'static str),

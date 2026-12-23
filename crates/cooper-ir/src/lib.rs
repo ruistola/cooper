@@ -230,6 +230,7 @@ pub fn lower_program_for(project: &CheckedProject, entry: &Entry) -> Result<Prog
         .collect();
     let mut functions = monomorphize_from(&functions, &roots).map_err(ProgramError::Mono)?;
     expand_enum_conversions(&mut functions, &project.defs);
+    expand_limits(&mut functions);
     let functions = format::expand_formatting(functions, &project.defs);
     let mut functions = specialize::specialize(functions, &roots);
     escape::analyze(&mut functions, &project.defs);
@@ -295,6 +296,18 @@ fn expand_enum_conversions(functions: &mut [Function], defs: &TypeDefs) {
             }
             let tree = compile_match(defs, &scrutinee.ty, &patterns);
             *expr = node(IrExprKind::Match { scrutinee: Box::new(scrutinee), actions, tree: Box::new(tree) }, &ty);
+        });
+    }
+}
+
+/// Replace each `T.MIN` and `T.MAX` with the constant of the type `T` is instantiated at.
+fn expand_limits(functions: &mut [Function]) {
+    for function in functions {
+        visit_exprs_mut(&mut function.body, &mut |expr| {
+            let IrExprKind::Intrinsic { op: Intrinsic::Limit { max }, .. } = expr.kind else { return };
+            let Type::Primitive(ty) = &expr.ty else { unreachable!("a limit of a numeric type") };
+            let value = cooper_frontend::consts::limit(ty, if max { "MAX" } else { "MIN" }).expect("a numeric type has limits");
+            *expr = constant(&value, expr.ty.clone(), expr.span);
         });
     }
 }
@@ -1321,6 +1334,11 @@ impl Lower<'_> {
                 // A module-qualified function is a recorded reference (above); no
                 // other module item is a runtime value yet.
                 Some(Type::Module(_)) => return unsupported(expr.span, "module-qualified value"),
+                // `T.MIN` or `T.MAX` of a type parameter `T`, which names no value.
+                None if matches!(&ty, Type::TypeParam(_)) => IrExprKind::Intrinsic {
+                    op: Intrinsic::Limit { max: name == "MAX" },
+                    args: Vec::new(),
+                },
                 _ => IrExprKind::Field {
                     target: Box::new(self.expr(target)?),
                     name: name.clone(),

@@ -119,6 +119,14 @@ fn a_literal_requires_a_type_parameter_that_holds_it() {
 }
 
 #[test]
+fn a_type_parameters_limits_require_a_numeric_type() {
+    let lowest = "func lowest T (x: T): T {\n  return T.MIN\n}\n";
+    ok(&format!("{lowest}func f() {{\n  lowest(u8(5))\n  lowest(2.5)\n}}"));
+    err(&format!("{lowest}func f() {{\n  lowest('a')\n}}"), "char is not a numeric type");
+    err("func f T (x: T): T {\n  return T.LOW\n}", "T has no constant LOW; a numeric type has MIN and MAX");
+}
+
+#[test]
 fn a_nested_generic_function_cannot_require_anything_of_its_type_parameters() {
     err(
         "func f() {\n  func less U (a: U, b: U): bool {\n    return a < b\n  }\n}",

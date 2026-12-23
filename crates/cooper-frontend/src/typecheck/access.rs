@@ -98,6 +98,14 @@ impl<'g> TypeChecker<'g> {
     }
 
     pub(super) fn check_field(&mut self, target: &Expr, field: &str, span: Span) -> Option<Type> {
+        if let ExprKind::Ident(name) = &target.kind {
+            let names_type = (is_numeric_name(name) || self.type_params.contains(name))
+                && self.lookup_var(name).is_none()
+                && !self.globals.vars.contains_key(name);
+            if names_type {
+                return self.check_limit(name, field, span);
+            }
+        }
         let target_type = self.check_expr(target)?;
         let effective = match &target_type {
             Type::Pointer(elem) => elem.as_ref(),
@@ -318,6 +326,26 @@ impl<'g> TypeChecker<'g> {
             return None;
         }
         Some(Type::Array(Box::new(elem)))
+    }
+
+    /// `ty.MIN` or `ty.MAX`, for the numeric type or type parameter `ty`. A type parameter's limit
+    /// is the instantiation's, filled in after monomorphization; it requires a numeric type.
+    fn check_limit(&mut self, ty: &str, field: &str, span: Span) -> Option<Type> {
+        if self.type_params.contains(ty) {
+            if !matches!(field, "MIN" | "MAX") {
+                self.err(span, crate::consts::no_limit(ty, field));
+                return None;
+            }
+            let param = Type::TypeParam(ty.to_string());
+            self.predicate(PredicateKind::Numeric, param.clone(), span, PredicateSite::Limit(field.to_string()));
+            return Some(param);
+        }
+        let Some(value) = crate::consts::limit(ty, field) else {
+            self.err(span, crate::consts::no_limit(ty, field));
+            return None;
+        };
+        self.constants.insert(span, value);
+        Some(Type::Primitive(ty.to_string()))
     }
 
     /// `E.VARIANTS`: a constant static array of the enumeration `E`'s variants.

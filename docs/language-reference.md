@@ -250,6 +250,8 @@ Comparisons bind tighter than all three, so `x != nil and x.count > 10` needs no
 * Declared types are nominal: `struct` and `enum`, optionally generic (`Box T`, `Result T E`).
 * There is no implicit numeric conversion. Arithmetic needs both operands to share one type,
   and a literal takes the type its uses give it ([Numeric Types](./types.md#numeric-types)).
+* A numeric type's limits are constants of it: `i64.MAX`, `u8.MIN`, and `T.MIN` in a generic body
+  ([Limits](./types.md#limits)).
 
 ## Behaviors worth remembering
 

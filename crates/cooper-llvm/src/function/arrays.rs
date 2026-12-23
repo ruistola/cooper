@@ -129,7 +129,9 @@ impl Emitter<'_, '_> {
             // LLVM's own intrinsics become instructions where the target has them; the rest are
             // the C library's.
             let symbol = match (name, ty.as_str()) {
-                ("sqrt" | "floor" | "ceil" | "round" | "trunc", _) => format!("llvm.{name}.{}", if ty == "float" { "f32" } else { "f64" }),
+                ("sqrt" | "fma" | "copysign" | "floor" | "ceil" | "round" | "roundEven" | "trunc", _) => {
+                    format!("llvm.{}.{}", name.to_lowercase(), if ty == "float" { "f32" } else { "f64" })
+                }
                 (_, "float") => format!("{name}f"),
                 _ => name.to_string(),
             };
@@ -225,7 +227,7 @@ impl Emitter<'_, '_> {
             | Intrinsic::SourceLocation
             | Intrinsic::Spawn
             | Intrinsic::StringSlice { .. } => unreachable!("handled above"),
-            Intrinsic::Format(_) | Intrinsic::Interpolate => unreachable!("expanded before code generation"),
+            Intrinsic::Format(_) | Intrinsic::Interpolate | Intrinsic::Limit { .. } => unreachable!("expanded before code generation"),
             Intrinsic::ArrayLength => {
                 let operand = self.assign(&format!("extractvalue {ARRAY} {}, 1", array.operand));
                 Ok(Some(Value {

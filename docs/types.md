@@ -63,6 +63,12 @@ An unresolved type is an error asking for an annotation, reported where it arose
 * `x << n` and `x >> n` have `x`'s type, and `n` may be any integer type. A count that is negative or at least the
   width stops the program; bits shifted out are dropped. `>>` is arithmetic on signed types, logical on unsigned.
 
+### Limits
+
+`i64.MAX`, `u8.MIN`, and so on are constants: an integer type's least and greatest values, a float type's least
+and greatest finite ones (`f64.MIN` is `-f64.MAX`). A type parameter has them too, those of the type it is
+instantiated at, which must be numeric: `best := T.MIN`.
+
 ### Conversions
 
 A conversion is a call on the target type: `i64(x)`, `u8(n)`, `f64(i)`, `char(n)`. Where every input has a defined
@@ -84,7 +90,8 @@ Checked forms return a `Maybe`: `n.toU8()`, `f.toI32()`, `n.toChar()` (in `std.m
 ### `std.math`
 
 Generic functions and `f64` constants (`math.PI`, `E`, `INF`, `NAN`, …): `min`, `max`, `clamp`, `abs`, and the
-float functions of C's `math.h` by the same names (`sqrt`, `pow`, `sin`, `floor`, …). See
+float functions of C's `math.h` by the same names (`sqrt`, `pow`, `sin`, `floor`, `fma`, `copysign`, …, and
+`roundEven` for C23's `roundeven`). See
 `crates/cooper-frontend/std/math/math.coop` and `FLOAT_FUNCTIONS` in `stdlib.rs`. `math.sqrt(4)` takes `4` as a
 float; `math.sqrt(i64(4))` is an error naming the operation that needs a float.
 

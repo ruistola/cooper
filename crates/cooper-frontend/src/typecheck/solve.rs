@@ -323,6 +323,7 @@ impl<'g> TypeChecker<'g> {
                     PredicateSite::IntegerPattern { .. } => {
                         format!("integer pattern cannot match a value of type {ty}")
                     }
+                    PredicateSite::Limit(name) => crate::consts::no_limit(&ty.to_string(), &name),
                 },
             };
             let mut diag = Diagnostic::error(predicate.span, message);
@@ -378,6 +379,7 @@ impl PredicateSite {
             PredicateSite::Range => format!("uses a {param} as a range bound"),
             PredicateSite::IntegerPattern { .. } => format!("matches a {param} against an integer pattern"),
             PredicateSite::Spec(what) => format!("formats a {param} with {what}"),
+            PredicateSite::Limit(name) => format!("uses {param}.{name}"),
         }
     }
 }

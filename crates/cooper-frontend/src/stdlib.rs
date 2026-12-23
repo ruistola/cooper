@@ -34,13 +34,14 @@ pub const MATH_MODULE: &str = "std.math";
 
 /// The functions of `std.math` the compiler provides, by name and number of parameters. Each is
 /// `func name T (x: T, …): T` for a float type `T`, computed as the C library's function of the
-/// same name computes it, or for `f32` the one with an `f` suffix.
-pub const FLOAT_FUNCTIONS: [(&str, usize); 23] = [
-    ("sqrt", 1), ("cbrt", 1), ("pow", 2), ("hypot", 2),
+/// same name in lowercase computes it (`roundEven` is C23's `roundeven`), or for `f32` the one
+/// with an `f` suffix.
+pub const FLOAT_FUNCTIONS: [(&str, usize); 26] = [
+    ("sqrt", 1), ("cbrt", 1), ("pow", 2), ("hypot", 2), ("fma", 3), ("copysign", 2),
     ("exp", 1), ("exp2", 1), ("log", 1), ("log2", 1), ("log10", 1),
     ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1), ("atan2", 2),
     ("sinh", 1), ("cosh", 1), ("tanh", 1),
-    ("floor", 1), ("ceil", 1), ("round", 1), ("trunc", 1),
+    ("floor", 1), ("ceil", 1), ("round", 1), ("roundEven", 1), ("trunc", 1),
 ];
 
 /// The module path of the C interop helpers.

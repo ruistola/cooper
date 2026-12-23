@@ -5,9 +5,21 @@
 # stdout: true false true false true
 # stdout: nan nan b
 # stdout: [1, 2, 3] 3.1415927
+# stdout: -128 255 -9223372036854775808 3.4028235e+38 4611686018427387903
+# stdout: 5 200 -1.5
+# stdout: 7 -3 2 4 -0
 use {
     std.io,
     std.math,
+}
+
+const HALF: i64 = i64.MAX / 2
+
+# A type parameter's limits are those of the type it is instantiated at.
+func largest T (xs: T[]): T {
+    best := T.MIN
+    for x in xs do if x > best then best = x
+    return best
 }
 
 # Generic code may pass its own type parameter on to the float functions, and use literals of it.
@@ -24,4 +36,8 @@ func main() {
     io.println("{math.min(math.NAN, 1.0)} {math.min(1.0, math.NAN)} {math.max('a', 'b')}")
     xs := [1.0, 4.0, 9.0].map(math.sqrt)
     io.println("{xs} {circleArea(f32(1))}")
+    io.println("{i8.MIN} {u8.MAX} {i64.MIN} {f32.MAX} {HALF}")
+    io.println("{largest([3, -7, 5])} {largest([u8(3), 200])} {largest([-1.5, -2.5])}")
+    # roundEven takes halves to the even neighbour.
+    io.println("{math.fma(2.0, 3.0, 1.0)} {math.copysign(3.0, -0.0)} {math.roundEven(2.5)} {math.roundEven(f32(3.5))} {math.roundEven(-0.5)}")
 }

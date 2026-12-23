@@ -11,7 +11,7 @@ extern func cooper_blocking_write(fd: i32, buf: u8^, count: i64): i64
 extern func cooper_blocking_open(path: ffi.CString, mode: i32): i32
 extern func cooper_blocking_close(fd: i32): i32
 extern func cooper_utf8_width(p: u8^, left: i64): u32
-extern func strerror(code: i32): ffi.CString
+extern func cooper_strerror(code: i32, buf: u8^, len: u64)
 
 struct FileState {
     fd: i32,

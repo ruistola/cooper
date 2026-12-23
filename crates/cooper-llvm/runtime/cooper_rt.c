@@ -598,3 +598,9 @@ int32_t cooper_blocking_open(const char *path, int32_t mode) {
 int32_t cooper_blocking_close(int32_t fd) {
     return close(fd) < 0 ? -errno : 0;
 }
+
+/* The description of the errno value `code`, NUL-terminated in the `len` bytes at `buf` (`io.message`). Not
+   `strerror`, which may describe an unknown value in one buffer shared by all threads. */
+void cooper_strerror(int32_t code, char *buf, uint64_t len) {
+    if (strerror_r(code, buf, len) != 0) snprintf(buf, len, "Unknown error %d", code);
+}

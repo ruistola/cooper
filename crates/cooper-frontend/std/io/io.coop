@@ -28,7 +28,11 @@ enum Error {
 func message(e: Error): string {
     return match e with {
         Closed => "file is closed"
-        _ => string(strerror(errnoOf(e)))
+        _ => {
+            let buf: u8[256]
+            cooper_strerror(errnoOf(e), &buf[0], u64(buf.length()))
+            string(ffi.CString{data: &buf[0]})
+        }
     }
 }
 

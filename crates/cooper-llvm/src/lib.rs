@@ -322,8 +322,9 @@ impl Module<'_> {
 
 /// The `cooper_main` export the runtime calls: the module initializers (variables, then
 /// `init`), then the program's `main`, with a unit result turned into exit status 0, then the
-/// module `deinit`s. A program passing callbacks to C tells the runtime first, since C may
-/// call them from a thread of its own.
+/// module `deinit`s, once the runtime has checked that no other thread still runs. A program
+/// passing callbacks to C tells the runtime first, since C may call them from a thread of its
+/// own.
 fn entry(program: &Program, c_callbacks: bool) -> Result<String, CodegenError> {
     let calls = |items: &[Callable]| -> String {
         items.iter().map(|item| format!("  call void @{}()\n", mangle::symbol(item, &[]))).collect()
@@ -333,7 +334,12 @@ fn entry(program: &Program, c_callbacks: bool) -> Result<String, CodegenError> {
         initializations.push_str("  call void @cooper_expect_callbacks()\n");
     }
     initializations.push_str(&calls(&program.initializers));
-    let finalizations = calls(&program.finalizers);
+    let mut declarations = String::new();
+    let mut finalizations = calls(&program.finalizers);
+    if !finalizations.is_empty() {
+        declarations.push_str("declare void @cooper_before_deinit()\n\n");
+        finalizations.insert_str(0, "  call void @cooper_before_deinit()\n");
+    }
     let tests = &program.tests;
     if !tests.is_empty() {
         // A test program runs the one test the runtime's `COOPER_TEST` selects.
@@ -348,7 +354,7 @@ fn entry(program: &Program, c_callbacks: bool) -> Result<String, CodegenError> {
             ));
         }
         body.push_str("none:\n  ret i32 2\n");
-        return Ok(format!("declare i32 @cooper_test_index()\n\ndefine i32 @cooper_main() {{\n{body}}}\n"));
+        return Ok(format!("{declarations}declare i32 @cooper_test_index()\n\ndefine i32 @cooper_main() {{\n{body}}}\n"));
     }
     let main = program
         .functions
@@ -372,5 +378,5 @@ fn entry(program: &Program, c_callbacks: bool) -> Result<String, CodegenError> {
         span: main.span,
     })?;
     let body = format!("{initializations}{body}");
-    Ok(format!("define i32 @cooper_main() {{\n{body}}}\n"))
+    Ok(format!("{declarations}define i32 @cooper_main() {{\n{body}}}\n"))
 }

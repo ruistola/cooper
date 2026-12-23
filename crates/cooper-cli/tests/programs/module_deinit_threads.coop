@@ -1,0 +1,20 @@
+# exit: 101
+# stdout: main returns
+# stderr: panic: 1 other thread still running as the module deinits begin
+# A program with a module `deinit` must stop its threads before `main` returns: one still waiting then is a
+# panic, and the `deinit` does not run.
+use {
+    std.io,
+    std.sync,
+}
+
+let forever: sync.Latch
+
+func deinit() {
+    io.println("deinit runs")
+}
+
+func main() {
+    thread sync.wait(forever.releasedEvent())
+    io.println("main returns")
+}

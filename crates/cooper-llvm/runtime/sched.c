@@ -1536,6 +1536,34 @@ _Noreturn void cooper_run_main(int (*entry)(void)) {
     scheduler(&m0);
 }
 
+/* Only bounds how long a thread that keeps computing delays the panic: a thread that signalled its joiner and is
+   returning finishes within microseconds. */
+#define DEINIT_GRACE_NS 1000000000
+
+void cooper_before_deinit(void) {
+    Thread *self = get_m()->current;
+    int64_t deadline = now_ns() + DEINIT_GRACE_NS;
+    for (;;) {
+        int64_t alive = 0;
+        bool progressing = false;
+        for (Thread *thread = LOAD(&all_threads); thread; thread = thread->all_next) {
+            if (thread == self || !LOAD(&thread->alive)) continue;
+            alive++;
+            int64_t state = LOAD(&thread->state) & STATE_MASK;
+            progressing |= !LOAD(&thread->in_c) && (state == RUNNING || state == RUNNABLE || state == PARKING);
+        }
+        if (!alive) return;
+        if (!progressing || now_ns() >= deadline) {
+            char message[160];
+            snprintf(message, sizeof message,
+                     "%lld other thread%s still running as the module deinits begin; stop and wait for threads "
+                     "before main returns", (long long)alive, alive == 1 ? "" : "s");
+            cooper_panic(message);
+        }
+        cooper_sleep(1000000);
+    }
+}
+
 void cooper_yield(void) {
     if (LOAD(&cooper_poll_word)) cooper_poll_slow();
     P *p = get_m()->p;

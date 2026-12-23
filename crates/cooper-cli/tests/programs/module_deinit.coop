@@ -1,0 +1,24 @@
+# exit: 3
+# stdout: main: 8 jobs
+# stdout: deinit: closing after 8 jobs
+# A module's `deinit` runs after `main` returns, before the program exits with `main`'s status. The threads
+# `main` started have all finished by then: waiting for their group is enough, even though each thread signals
+# the group just before it ends.
+use {
+    std.io,
+    std.sync,
+}
+
+let jobs: sync.Atomic
+
+func deinit() {
+    io.println("deinit: closing after {jobs.load()} jobs")
+}
+
+func main(): i32 {
+    let group: sync.ThreadGroup
+    for i in 0..8 do group.start(func() { jobs.add(1) })
+    group.wait()
+    io.println("main: {jobs.load()} jobs")
+    return 3
+}

@@ -17,7 +17,8 @@ t := thread fetch(url)             # the handle, a Thread
 * The value is a `Thread` (`struct Thread { id: i64 }`, always in scope). The main thread is 0.
 * Variables the thread may use later, such as one whose address was passed, move to the heap automatically.
 * Threads run in parallel, by default one OS thread per core (`COOPER_THREADS`). When `main` returns, the program
-  ends.
+  ends, unless a module has a `deinit`: then other threads still running are a panic
+  ([Initialization and finalization](./modules-and-projects.md#initialization-and-finalization)).
 * A thread switches when it blocks, yields (`threads.yield()`), or sleeps (`threads.sleep(ms)`), and is preempted
   after 10 ms if others are waiting.
 * A blocking C call does not hold up other threads or the collector.

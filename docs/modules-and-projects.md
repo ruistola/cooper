@@ -76,8 +76,11 @@ func deinit() {
 * The `deinit`s run only when `main` returns, then the program exits with `main`'s status. A panic or a C `exit`
   skips them, since the program may then be in an inconsistent state where running more code could deadlock or
   panic again. A resource that must be released even then needs a process outside the program to watch it.
-* Other threads still running when `main` returns keep running while the `deinit`s do, and end with the program.
-  `main` should stop and wait for them first ([Thread groups](./concurrency.md#thread-groups)).
+* The `deinit`s release what other threads may be using, so no other thread may still be running when they start:
+  `main` stops its threads and waits for them before it returns ([Thread groups](./concurrency.md#thread-groups)).
+  Otherwise the program panics instead of running the `deinit`s: as soon as every thread left is blocked (a thread
+  in a C call, such as one reading standard input, counts as blocked), or after a second if some keep running.
+  Without any `deinit`, the other threads simply end with the program.
 * A test program initializes before each test and finalizes after a test that passes.
 * To set a module up again in a test, put the work in a function that `init` calls, and expose that through a
   `#testAccess` file ([Tests](#tests)).

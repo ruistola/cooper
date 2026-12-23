@@ -112,6 +112,10 @@ int cooper_proc_id(void);
 /* Run `entry` as the main thread (thread 0) on a stack of its own, and the scheduler on the caller's stack.
    The process exits with `entry`'s result when it returns. */
 _Noreturn void cooper_run_main(int (*entry)(void));
+/* Called by the main thread before the module `deinit`s run, which must not run alongside other threads: lets the
+   other threads finish what they can without blocking, and panics if any is still alive after that, or after a
+   second. */
+void cooper_before_deinit(void);
 /* For the collector, with the world stopped. Record the running thread's stack pointer, so that its stack is
    scanned from there up like a stopped thread's. Scan the threads, their stacks, and the scheduler's timers
    that no other caller has claimed for `cycle` (a number the collector chooses, new for each scan of all).
